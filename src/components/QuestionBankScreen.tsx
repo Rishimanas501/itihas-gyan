@@ -59,6 +59,9 @@ import {
   convertQuestionFormat,
   buildUniversalAiPrompt,
   parseAiStructuredResponse,
+  validateQuestionItem,
+  validateQuestionsBatch,
+  isPlaceholderOrMissingAnswer,
   type DuplicateScanResult
 } from '../services/aiGenerator';
 import { 
@@ -516,10 +519,15 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
   };
 
   const applyParsedQuestions = (parsedList: Question[]) => {
-    const itemsWithDupCheck: ParsedQuestionItem[] = parsedList.map((q) => {
+    const validation = validateQuestionsBatch(parsedList, questions);
+    const itemsWithDupCheck: ParsedQuestionItem[] = parsedList.map((q, idx) => {
       const dup = checkQuestionDuplicate(q.question, questions);
+      const val = validation.results[idx];
+      const mergedReason = val && val.errors.length > 0 ? val.errors.join(' ') : q.reviewReason;
       return {
         ...q,
+        needsReview: q.needsReview || val?.needsReview,
+        reviewReason: mergedReason || undefined,
         isDuplicate: dup.isDuplicate,
         skipThis: dup.isDuplicate, // initially mark duplicate as skipped, teacher can click to keep!
         matchedQuestion: dup.matchedQuestion
@@ -681,9 +689,23 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
         targetLanguage: smartPasteTargetLanguage
       });
 
-      // Protect against Online AI dropping numbered questions from structured teacher input
+      // Protect against Online AI dropping numbered questions or altering teacher-provided answers
       if (parsedAi.length > 0 && parsedAi.length >= directQuestions.length) {
-        applyParsedQuestions(parsedAi);
+        const syncedAi =
+          directQuestions.length > 0 && parsedAi.length === directQuestions.length
+            ? parsedAi.map((aiQ, idx) => {
+                const orig = directQuestions[idx];
+                const origHasAns = orig && !isPlaceholderOrMissingAnswer(orig.correctAnswer);
+                if (origHasAns && aiQ.pattern !== 'true_false' && orig.pattern !== 'true_false') {
+                  return {
+                    ...aiQ,
+                    correctAnswer: orig.correctAnswer.trim()
+                  };
+                }
+                return aiQ;
+              })
+            : parsedAi;
+        applyParsedQuestions(syncedAi);
       } else if (parsedAi.length > 0 && directQuestions.length === 0) {
         applyParsedQuestions(parsedAi);
       } else if (directQuestions.length > 0) {
@@ -795,6 +817,34 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
 
     if (questionsToSave.length === 0) {
       alert('ସଂରକ୍ଷଣ କରିବା ପାଇଁ ଅତି କମରେ ଗୋଟିଏ ପ୍ରଶ୍ନ "ସଂରକ୍ଷଣ ହେବ (Keep)" ଭାବେ ଚୟନ କରନ୍ତୁ।');
+      return;
+    }
+
+    // AI Pre-Save Validation Gate: block saving questions with missing answers, broken MCQ options, or concept/explanation mismatches
+    const validationReport = validateQuestionsBatch(parsedPastedQuestions, questions);
+    const blockingIssues: string[] = [];
+    const updatedWithValidation = parsedPastedQuestions.map((q, idx) => {
+      if (q.skipThis) return q;
+      const res = validationReport.results[idx];
+      if (!res.isValid) {
+        blockingIssues.push(`Q${idx + 1}: ${res.errors.join(' ')}`);
+        return {
+          ...q,
+          needsReview: true,
+          reviewReason: res.errors.join(' ')
+        };
+      }
+      return q;
+    });
+
+    if (blockingIssues.length > 0) {
+      setParsedPastedQuestions(updatedWithValidation);
+      alert(
+        `⚠️ ସଂରକ୍ଷଣ ପୂର୍ବରୁ ଯାଞ୍ଚ (AI Validation Required):\n\n` +
+          `ନିମ୍ନଲିଖିତ ${blockingIssues.length} ଟି ପ୍ରଶ୍ନରେ ତ୍ରୁଟି କିମ୍ବା "NEEDS REVIEW" ଅଛି — ଦୟାକରି ଠିକ୍ କରନ୍ତୁ କିମ୍ବା "ବାଦ୍ (Skip)" କରନ୍ତୁ:\n\n` +
+          blockingIssues.slice(0, 6).join('\n') +
+          (blockingIssues.length > 6 ? `\n...ଏବଂ ଆଉ ${blockingIssues.length - 6} ଟି ପ୍ରଶ୍ନ।` : '')
+      );
       return;
     }
 
@@ -3052,11 +3102,18 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                       <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs">
                         {parsedPastedQuestions.length} ଟି ପ୍ରଶ୍ନ ଚିହ୍ନଟ ହୋଇଛି
                       </span>
-                      {parsedPastedQuestions.some((q) => q.needsReview) && (
-                        <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 font-bold text-xs">
-                          ⚠️ {parsedPastedQuestions.filter((q) => q.needsReview).length} ଟି ସମୀକ୍ଷା ଆବଶ୍ୟକ (Review)
-                        </span>
-                      )}
+                      {(() => {
+                        const report = validateQuestionsBatch(parsedPastedQuestions, questions);
+                        return report.reviewCount > 0 ? (
+                          <span className="px-2.5 py-1 rounded-full bg-rose-100 text-rose-900 font-bold text-xs">
+                            ⚠️ {report.reviewCount} ଟି NEEDS REVIEW ({report.validCount} ଟି Valid)
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-1 rounded-full bg-blue-100 text-blue-800 font-bold text-xs">
+                            ✅ {report.validCount} ଟି ସଠିକ୍ (All Validated)
+                          </span>
+                        );
+                      })()}
                       <span className="text-slate-500 text-[11px]">
                         ଫର୍ମାଟ୍ କିମ୍ବା ମାର୍କ ବଦଳାଇଲେ ପ୍ରଶ୍ନ ସ୍ୱୟଂକ୍ରିୟ ରୂପାନ୍ତରିତ ହେବ
                       </span>
@@ -3147,6 +3204,12 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                   <div className="space-y-4">
                     {parsedPastedQuestions.map((q, idx) => {
                       const isSkipped = !!q.skipThis;
+                      const cardValidation = validateQuestionItem(q, idx, parsedPastedQuestions, questions);
+                      const showReviewBadge = Boolean(q.needsReview || cardValidation.needsReview);
+                      const reviewDisplay =
+                        cardValidation.errors.length > 0
+                          ? cardValidation.errors.join(' ')
+                          : q.reviewReason || cardValidation.warnings.join(' ');
                       return (
                         <div
                           key={idx}
@@ -3207,13 +3270,13 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                               </select>
 
                               {/* Review Required Badge */}
-                              {q.needsReview && (
+                              {showReviewBadge && (
                                 <span
                                   className="px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-900 border border-rose-300 font-bold text-[10px] flex items-center gap-1 shadow-2xs"
-                                  title={q.reviewReason || 'Teacher verification needed'}
+                                  title={reviewDisplay || 'Teacher verification needed'}
                                 >
                                   <AlertCircle className="w-3 h-3 text-rose-600" />
-                                  <span>ସମୀକ୍ଷା ଆବଶ୍ୟକ (Needs Review)</span>
+                                  <span>NEEDS REVIEW (ସମୀକ୍ଷା ଆବଶ୍ୟକ)</span>
                                 </span>
                               )}
 
@@ -3269,9 +3332,9 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                           )}
 
                           {/* Review Warning Note */}
-                          {q.needsReview && q.reviewReason && (
+                          {showReviewBadge && reviewDisplay && (
                             <div className="text-[11px] text-rose-900 bg-rose-50 p-2.5 rounded-xl border border-rose-200 font-odia leading-relaxed">
-                              <strong>⚠️ ଶିକ୍ଷକ ସମୀକ୍ଷା (Review Note):</strong> {q.reviewReason}
+                              <strong>⚠️ NEEDS REVIEW (ଯାଞ୍ଚ ଆବଶ୍ୟକ):</strong> {reviewDisplay}
                             </div>
                           )}
 
