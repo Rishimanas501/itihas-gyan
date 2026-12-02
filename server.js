@@ -314,7 +314,7 @@ app.post('/api/ai/chat', async (req, res) => {
         body: JSON.stringify({
           contents,
           systemInstruction: systemInstruction ? { parts: [{ text: systemInstruction }] } : undefined,
-          generationConfig: { temperature: 0.4, maxOutputTokens: 2500 }
+          generationConfig: { temperature: 0.4, maxOutputTokens: 8192 }
         })
       });
 
@@ -366,8 +366,8 @@ app.post('/api/ai/chat', async (req, res) => {
         body: JSON.stringify({
           model: apiModel,
           messages: formatted,
-          temperature: 0.5,
-          max_tokens: 2500
+          temperature: 0.4,
+          max_tokens: 8192
         })
       });
 

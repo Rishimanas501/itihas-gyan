@@ -17,6 +17,7 @@ import { db } from '../db';
 import type { QuizSession, QuestionScoreRecord, Student, StudentSessionSummary } from '../types';
 import { exportResultsToExcel } from '../services/excelService';
 import { exportResultsToPDF } from '../services/pdfService';
+import { getUniqueStudents } from '../services/studentDataService';
 
 interface ReportsScreenProps {
   onBack: () => void;
@@ -34,7 +35,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({ onBack }) => {
   useEffect(() => {
     const loadData = async () => {
       const sesList = await db.sessions.toArray();
-      const stList = await db.students.toArray();
+      const stList = getUniqueStudents(await db.students.toArray());
       setSessions(sesList);
       setStudents(stList);
 

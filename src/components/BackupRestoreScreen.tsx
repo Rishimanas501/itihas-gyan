@@ -24,6 +24,7 @@ import {
   exportQuestionsToExcel, 
   exportResultsToExcel 
 } from '../services/excelService';
+import { getUniqueStudentCountFromDb, getUniqueStudents } from '../services/studentDataService';
 
 interface BackupRestoreScreenProps {
   onBack: () => void;
@@ -45,7 +46,7 @@ export const BackupRestoreScreen: React.FC<BackupRestoreScreenProps> = ({ onBack
   const [restoreStatus, setRestoreStatus] = useState<{ success?: boolean; message?: string } | null>(null);
 
   const loadStats = async () => {
-    const students = await db.students.count();
+    const students = await getUniqueStudentCountFromDb();
     const questions = await db.questions.count();
     const sessions = await db.sessions.count();
     const scores = await db.scores.count();
@@ -188,7 +189,7 @@ export const BackupRestoreScreen: React.FC<BackupRestoreScreenProps> = ({ onBack
           </span>
           <div className="flex flex-wrap gap-2.5">
             <button
-              onClick={async () => exportStudentsToExcel(await db.students.toArray())}
+              onClick={async () => exportStudentsToExcel(getUniqueStudents(await db.students.toArray()))}
               className="px-3.5 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-xs font-bold text-slate-200 border border-slate-700 flex items-center gap-1.5 transition-colors"
             >
               <FileSpreadsheet className="w-4 h-4 text-emerald-400" />

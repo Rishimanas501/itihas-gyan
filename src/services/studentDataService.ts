@@ -1,6 +1,7 @@
 import { db } from '../db/index';
 import type { Student, CourseEnrolment, CourseCategory } from '../types';
 import { AUTHENTIC_STUDENTS_SEED, AUTHENTIC_ENROLMENTS_SEED } from '../data/authenticStudentsData';
+import { normalizeRollNo, normalizeBatchValue } from './excelService';
 
 export type CanonicalSemester = 'SEM_I' | 'SEM_II' | 'SEM_III' | 'SEM_IV' | 'SEM_V' | 'SEM_VI';
 
@@ -124,39 +125,43 @@ export async function initStudentsAndEnrolments(): Promise<{ studentsCount: numb
       typeof localStorage !== 'undefined' &&
       localStorage.getItem(STUDENTS_REPLACED_FLAG_KEY) === 'true';
 
-    // If user explicitly replaced the student list with their own Excel/CSV import,
-    // never overwrite or re-seed the default 401 authentic students.
-    if (wasReplacedByImport && existingStudents.length > 0) {
-      const existingEnrolmentRolls = new Set((await db.enrolments.toArray()).map(e => e.rollNo));
-      const now = new Date().toISOString();
-      for (const st of existingStudents) {
-        if (!existingEnrolmentRolls.has(st.rollNo)) {
-          const batch = st.batch || '2024-27';
-          const sem = st.semester || 'Semester I';
-          const dept = st.department || 'History';
-          await db.enrolments.add({
-            studentId: st.id,
-            rollNo: st.rollNo,
-            courseCategory: 'Major',
-            specificCategory: 'Major (Core-I)',
-            subject: dept,
-            department: dept,
-            semester: sem,
-            batch,
-            academicSession: batch,
-            createdAt: now,
-            updatedAt: now
-          });
+    const hasDummyStudents = existingStudents.some(s => s.rollNo.startsWith('HIST-2024-00'));
+
+    // Never re-seed or inflate when teacher already has valid student records (e.g., 370 custom imported students)
+    if ((existingStudents.length > 0 && !hasDummyStudents) || wasReplacedByImport) {
+      if (existingStudents.length > 0) {
+        const existingEnrolmentRolls = new Set((await db.enrolments.toArray()).map(e => normalizeRollNo(e.rollNo)));
+        const now = new Date().toISOString();
+        for (const st of existingStudents) {
+          const cleanRoll = normalizeRollNo(st.rollNo);
+          if (!existingEnrolmentRolls.has(cleanRoll)) {
+            const batch = normalizeBatchValue(st.batch, cleanRoll).batch;
+            const sem = st.semester || 'Semester I';
+            const dept = st.department || 'History';
+            await db.enrolments.add({
+              studentId: st.id,
+              rollNo: st.rollNo,
+              courseCategory: 'Major',
+              specificCategory: 'Major (Core-I)',
+              subject: dept,
+              department: dept,
+              semester: sem,
+              batch,
+              academicSession: batch,
+              createdAt: now,
+              updatedAt: now
+            });
+          }
         }
       }
+      const unique = getUniqueStudents(existingStudents);
       return {
-        studentsCount: existingStudents.length,
+        studentsCount: unique.length,
         enrolmentsCount: await db.enrolments.count()
       };
     }
 
-    const hasDummyStudents = existingStudents.some(s => s.rollNo.startsWith('HIST-2024-00'));
-    const needsStudentsSeed = existingStudents.length < AUTHENTIC_STUDENTS_SEED.length || hasDummyStudents;
+    const needsStudentsSeed = existingStudents.length === 0 || hasDummyStudents;
     const needsEnrolmentsSync = existingEnrolmentsCount !== AUTHENTIC_ENROLMENTS_SEED.length || existingMinorCount === 0 || hasDummyStudents;
 
     if (hasDummyStudents) {
@@ -269,20 +274,208 @@ export async function initStudentsAndEnrolments(): Promise<{ studentsCount: numb
 }
 
 /**
- * Returns all students with their linked course enrolments attached.
+ * Deduplicates students strictly by normalized College Roll Number (one record per unique student).
+ */
+export function getUniqueStudents(students: Student[]): Student[] {
+  const byRoll = new Map<string, Student>();
+  for (const st of students) {
+    const cleanRoll = normalizeRollNo(st.rollNo);
+    if (!cleanRoll) continue;
+    const normBatch = normalizeBatchValue(st.batch, cleanRoll).batch;
+    byRoll.set(cleanRoll, {
+      ...st,
+      rollNo: cleanRoll,
+      batch: normBatch
+    });
+  }
+  return Array.from(byRoll.values());
+}
+
+/**
+ * Single centralized source of truth for student totals & batch-wise strength.
+ * Ensures Total = sum of unique batch counts across Home, Student Database, Filters & Reports.
+ */
+export function getStudentCountsSummary(students: Student[]): {
+  totalUnique: number;
+  byBatch: { '2024-27': number; '2025-28': number; '2026-29': number; other: number };
+  uniqueStudents: Student[];
+} {
+  const uniqueStudents = getUniqueStudents(students);
+  const byBatch = { '2024-27': 0, '2025-28': 0, '2026-29': 0, other: 0 };
+
+  for (const st of uniqueStudents) {
+    if (st.batch === '2024-27') byBatch['2024-27']++;
+    else if (st.batch === '2025-28') byBatch['2025-28']++;
+    else if (st.batch === '2026-29') byBatch['2026-29']++;
+    else byBatch.other++;
+  }
+
+  return {
+    totalUnique: uniqueStudents.length,
+    byBatch,
+    uniqueStudents
+  };
+}
+
+export async function getUniqueStudentCountFromDb(): Promise<number> {
+  const students = await db.students.toArray();
+  return getUniqueStudents(students).length;
+}
+
+export type StudentImportMode = 'update' | 'replace';
+
+export interface ExecuteImportResult {
+  added: number;
+  updated: number;
+  preservedUnlisted: number;
+  finalTotalUnique: number;
+  byBatch: { '2024-27': number; '2025-28': number; '2026-29': number; other: number };
+}
+
+/**
+ * Executes Option A ('update') or Option B ('replace') student import inside a safe Dexie transaction.
+ * Pre-validates data so failed imports roll back cleanly without corrupting existing students,
+ * Question Bank, attendance, sessions, or scores.
+ */
+export async function executeStudentImport(params: {
+  studentsToImport: Omit<Student, 'id'>[];
+  mode: StudentImportMode;
+}): Promise<ExecuteImportResult> {
+  const { studentsToImport, mode } = params;
+
+  const uniqueByRoll = new Map<string, Omit<Student, 'id'>>();
+  for (const st of studentsToImport) {
+    const cleanRoll = normalizeRollNo(st.rollNo);
+    const cleanName = String(st.name || '').trim();
+    if (!cleanRoll || !cleanName) continue;
+    const normBatch = normalizeBatchValue(st.batch, cleanRoll).batch;
+    uniqueByRoll.set(cleanRoll, {
+      ...st,
+      rollNo: cleanRoll,
+      name: cleanName,
+      batch: normBatch
+    });
+  }
+
+  const validStudents = Array.from(uniqueByRoll.values());
+  if (validStudents.length === 0) {
+    throw new Error('No valid student records found to import.');
+  }
+
+  let added = 0;
+  let updated = 0;
+  let preservedUnlisted = 0;
+
+  await db.transaction('rw', db.students, db.enrolments, async () => {
+    const existingAll = await db.students.toArray();
+    const existingByNormRoll = new Map<string, Student>();
+    for (const ex of existingAll) {
+      const k = normalizeRollNo(ex.rollNo);
+      if (k) existingByNormRoll.set(k, ex);
+    }
+
+    if (mode === 'replace') {
+      await db.students.clear();
+      await db.enrolments.clear();
+    } else {
+      preservedUnlisted = Array.from(existingByNormRoll.keys()).filter((r) => !uniqueByRoll.has(r)).length;
+    }
+
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STUDENTS_REPLACED_FLAG_KEY, 'true');
+    }
+
+    const now = new Date().toISOString();
+
+    for (const st of validStudents) {
+      const { enrolments: studentEnrolments, ...studentFields } = st;
+      let studentId: number;
+
+      const existing = mode === 'replace' ? undefined : existingByNormRoll.get(st.rollNo);
+
+      if (existing && existing.id) {
+        await db.students.update(existing.id, {
+          ...studentFields,
+          rollNo: st.rollNo,
+          updatedAt: now
+        });
+        studentId = existing.id;
+        updated++;
+      } else {
+        studentId = await db.students.add({
+          ...studentFields,
+          rollNo: st.rollNo,
+          createdAt: studentFields.createdAt || now,
+          updatedAt: now
+        });
+        added++;
+      }
+
+      if (mode === 'update') {
+        const enrolmentsForStudent = await db.enrolments.toArray();
+        const idsToDelete = enrolmentsForStudent
+          .filter((e) => normalizeRollNo(e.rollNo) === st.rollNo && e.id !== undefined)
+          .map((e) => e.id as number);
+        if (idsToDelete.length > 0) {
+          await db.enrolments.bulkDelete(idsToDelete);
+        }
+      }
+
+      if (studentEnrolments && studentEnrolments.length > 0) {
+        const toAdd = studentEnrolments.map((e) => ({
+          ...e,
+          studentId,
+          rollNo: st.rollNo,
+          batch: st.batch
+        }));
+        await db.enrolments.bulkAdd(toAdd);
+      } else {
+        const batch = st.batch || '2024-27';
+        const sem = st.semester || 'Semester I';
+        const dept = st.department || 'History';
+        await db.enrolments.add({
+          studentId,
+          rollNo: st.rollNo,
+          courseCategory: 'Major',
+          specificCategory: 'Major (Core-I)',
+          subject: dept,
+          department: dept,
+          semester: sem,
+          batch,
+          academicSession: batch,
+          createdAt: now,
+          updatedAt: now
+        });
+      }
+    }
+  });
+
+  const finalSummary = getStudentCountsSummary(await db.students.toArray());
+  return {
+    added,
+    updated,
+    preservedUnlisted,
+    finalTotalUnique: finalSummary.totalUnique,
+    byBatch: finalSummary.byBatch
+  };
+}
+
+/**
+ * Returns all unique students with their linked course enrolments attached.
  */
 export async function getStudentsWithEnrolments(): Promise<Student[]> {
-  const students = await db.students.toArray();
+  const uniqueStudents = getUniqueStudents(await db.students.toArray());
   const allEnrolments = await db.enrolments.toArray();
 
   const enrolmentsByRoll = new Map<string, CourseEnrolment[]>();
   for (const enr of allEnrolments) {
-    const list = enrolmentsByRoll.get(enr.rollNo) || [];
-    list.push(enr);
-    enrolmentsByRoll.set(enr.rollNo, list);
+    const cleanRoll = normalizeRollNo(enr.rollNo);
+    const list = enrolmentsByRoll.get(cleanRoll) || [];
+    list.push({ ...enr, rollNo: cleanRoll });
+    enrolmentsByRoll.set(cleanRoll, list);
   }
 
-  return students.map(st => ({
+  return uniqueStudents.map((st) => ({
     ...st,
     enrolments: enrolmentsByRoll.get(st.rollNo) || []
   }));

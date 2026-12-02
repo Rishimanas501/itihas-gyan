@@ -27,11 +27,16 @@ import {
   mapRowsToStudents, 
   exportStudentsToExcel, 
   downloadStudentImportTemplate,
-  type ColumnMapping 
+  normalizeRollNo,
+  normalizeBatchValue,
+  type ColumnMapping,
+  type InvalidImportRecord
 } from '../services/excelService';
 import {
   initStudentsAndEnrolments,
   getStudentsWithEnrolments,
+  getStudentCountsSummary,
+  executeStudentImport,
   calculateCategoryCounts,
   getAvailableSubjectsWithCounts,
   getAvailableSemesters,
@@ -42,7 +47,7 @@ import {
   filterStudentsWithEnrolments,
   getExpectedSemesterForBatch,
   SEMESTER_OPTIONS,
-  STUDENTS_REPLACED_FLAG_KEY
+  type StudentImportMode
 } from '../services/studentDataService';
 
 interface StudentDatabaseScreenProps {
@@ -98,9 +103,12 @@ export const StudentDatabaseScreen: React.FC<StudentDatabaseScreenProps> = ({ on
   });
   const [importPreview, setImportPreview] = useState<Omit<Student, 'id'>[]>([]);
   const [importEnrolmentsPreview, setImportEnrolmentsPreview] = useState<Omit<CourseEnrolment, 'id'>[]>([]);
+  const [importTotalRows, setImportTotalRows] = useState(0);
   const [duplicates, setDuplicates] = useState<string[]>([]);
   const [missingRollCount, setMissingRollCount] = useState(0);
-  const [replaceExistingOnImport, setReplaceExistingOnImport] = useState(true);
+  const [importInvalidRecords, setImportInvalidRecords] = useState<InvalidImportRecord[]>([]);
+  const [importBatchCounts, setImportBatchCounts] = useState<Record<string, number>>({});
+  const [importMode, setImportMode] = useState<StudentImportMode>('update');
 
   // Add / Edit Student Form State
   const [formData, setFormData] = useState({
@@ -127,6 +135,9 @@ export const StudentDatabaseScreen: React.FC<StudentDatabaseScreenProps> = ({ on
   useEffect(() => {
     loadStudents();
   }, []);
+
+  // Centralized unique student counts (single source of truth matching all other screens)
+  const countsSummary = getStudentCountsSummary(students);
 
   // Compute unique dynamic departments from loaded students
   const allDepartments = Array.from(
@@ -228,10 +239,13 @@ export const StudentDatabaseScreen: React.FC<StudentDatabaseScreenProps> = ({ on
         defaultDepartment: defaultImportDepartment,
         defaultCourseType: defaultImportCourseType
       });
+      setImportTotalRows(result.totalRows);
       setImportPreview(result.parsedStudents);
       setImportEnrolmentsPreview(result.parsedEnrolments || []);
       setDuplicates(result.duplicates);
       setMissingRollCount(result.missingRolls);
+      setImportInvalidRecords(result.invalidRecords || []);
+      setImportBatchCounts(result.batchCounts || {});
       setIsImportModalOpen(true);
     } catch (err: any) {
       alert('Error reading Excel/CSV file: ' + err.message);
@@ -249,10 +263,13 @@ export const StudentDatabaseScreen: React.FC<StudentDatabaseScreenProps> = ({ on
       defaultDepartment: defDept,
       defaultCourseType: defCourseType
     });
+    setImportTotalRows(result.totalRows);
     setImportPreview(result.parsedStudents);
     setImportEnrolmentsPreview(result.parsedEnrolments || []);
     setDuplicates(result.duplicates);
     setMissingRollCount(result.missingRolls);
+    setImportInvalidRecords(result.invalidRecords || []);
+    setImportBatchCounts(result.batchCounts || {});
   };
 
   const handleMappingChange = (field: keyof ColumnMapping, value: string) => {
@@ -282,95 +299,33 @@ export const StudentDatabaseScreen: React.FC<StudentDatabaseScreenProps> = ({ on
       return;
     }
 
+    if (importMode === 'replace') {
+      const confirmed = window.confirm(
+        `⚠️ REPLACE ALL STUDENT DATA CONFIRMATION\n\n` +
+          `• Current saved students: ${countsSummary.totalUnique}\n` +
+          `• New unique students from Excel: ${importPreview.length}\n\n` +
+          `All existing student & course enrolment records will be replaced cleanly with the new Excel list.\n` +
+          `(Your Question Bank, attendance, sessions, and quiz scores remain completely safe.)\n\n` +
+          `Do you want to proceed?`
+      );
+      if (!confirmed) return;
+    }
+
     try {
-      // Deduplicate parsed rows by rollNo so unique index & total count stay exact
-      const uniqueByRoll = new Map<string, Omit<Student, 'id'>>();
-      for (const st of importPreview) {
-        const cleanRoll = st.rollNo.trim();
-        if (!cleanRoll) continue;
-        uniqueByRoll.set(cleanRoll, { ...st, rollNo: cleanRoll });
-      }
-      const studentsToSave = Array.from(uniqueByRoll.values());
-
-      let added = 0;
-      let updated = 0;
-
-      await db.transaction('rw', db.students, db.enrolments, async () => {
-        if (replaceExistingOnImport) {
-          await db.students.clear();
-          await db.enrolments.clear();
-          if (typeof localStorage !== 'undefined') {
-            localStorage.setItem(STUDENTS_REPLACED_FLAG_KEY, 'true');
-          }
-        }
-
-        const now = new Date().toISOString();
-
-        for (const st of studentsToSave) {
-          const { enrolments: studentEnrolments, ...studentFields } = st;
-          let studentId: number;
-
-          const existing = replaceExistingOnImport
-            ? undefined
-            : await db.students.where('rollNo').equals(st.rollNo).first();
-
-          if (existing && existing.id) {
-            await db.students.update(existing.id, {
-              ...studentFields,
-              updatedAt: now
-            });
-            studentId = existing.id;
-            updated++;
-          } else {
-            studentId = await db.students.add({
-              ...studentFields,
-              createdAt: studentFields.createdAt || now,
-              updatedAt: now
-            });
-            added++;
-          }
-
-          if (!replaceExistingOnImport) {
-            await db.enrolments.where('rollNo').equals(st.rollNo).delete();
-          }
-
-          if (studentEnrolments && studentEnrolments.length > 0) {
-            const toAdd = studentEnrolments.map((e) => ({
-              ...e,
-              studentId,
-              rollNo: st.rollNo
-            }));
-            await db.enrolments.bulkAdd(toAdd);
-          } else {
-            const batch = st.batch || '2024-27';
-            const sem = st.semester || 'Semester I';
-            const dept = st.department || 'History';
-            await db.enrolments.add({
-              studentId,
-              rollNo: st.rollNo,
-              courseCategory: 'Major',
-              specificCategory: 'Major (Core-I)',
-              subject: dept,
-              department: dept,
-              semester: sem,
-              batch,
-              academicSession: batch,
-              createdAt: now,
-              updatedAt: now
-            });
-          }
-        }
+      const res = await executeStudentImport({
+        studentsToImport: importPreview,
+        mode: importMode
       });
 
       alert(
-        replaceExistingOnImport
-          ? `Import Successful! Old list wiped and replaced with ${added} new students.`
-          : `Import Successful! Processed ${added + updated} students (${added} added, ${updated} updated).`
+        importMode === 'replace'
+          ? `✅ Replace Successful!\nOld student list replaced with ${res.finalTotalUnique} unique students.\n(2024-27: ${res.byBatch['2024-27']}, 2025-28: ${res.byBatch['2025-28']}, 2026-29: ${res.byBatch['2026-29']})`
+          : `✅ Update Existing Successful!\n• Added new students: ${res.added}\n• Updated existing students: ${res.updated}\n• Unlisted existing records preserved: ${res.preservedUnlisted}\n• Final Total Unique Students: ${res.finalTotalUnique}`
       );
       setIsImportModalOpen(false);
       await loadStudents();
     } catch (err: any) {
-      alert('Failed to save students to database: ' + err.message);
+      alert('Failed to save students to database (changes rolled back safely): ' + err.message);
     }
   };
 
@@ -383,33 +338,40 @@ export const StudentDatabaseScreen: React.FC<StudentDatabaseScreenProps> = ({ on
 
     try {
       const now = new Date().toISOString();
+      const normRoll = normalizeRollNo(formData.rollNo);
+      const normBatch = normalizeBatchValue(formData.batch, normRoll).batch;
       let studentId: number;
 
       if (editingStudent && editingStudent.id) {
         await db.students.update(editingStudent.id, {
           ...formData,
+          rollNo: normRoll,
+          batch: normBatch,
           updatedAt: now
         });
         studentId = editingStudent.id;
       } else {
-        const existing = await db.students.where('rollNo').equals(formData.rollNo.trim()).first();
+        const allExisting = await db.students.toArray();
+        const existing = allExisting.find((s) => normalizeRollNo(s.rollNo) === normRoll);
         if (existing) {
-          alert(`Roll number "${formData.rollNo}" already exists!`);
+          alert(`Roll number "${normRoll}" already exists!`);
           return;
         }
         studentId = await db.students.add({
           ...formData,
+          rollNo: normRoll,
+          batch: normBatch,
           createdAt: now,
           updatedAt: now
         });
       }
 
       // Ensure at least a Major enrolment exists
-      const existingEnrolments = await db.enrolments.where('rollNo').equals(formData.rollNo.trim()).toArray();
+      const existingEnrolments = await db.enrolments.where('rollNo').equals(normRoll).toArray();
       if (existingEnrolments.length === 0) {
         await db.enrolments.add({
           studentId,
-          rollNo: formData.rollNo.trim(),
+          rollNo: normRoll,
           courseCategory: 'Major',
           specificCategory: 'Major (Core-I)',
           subject: formData.department,
@@ -563,7 +525,7 @@ export const StudentDatabaseScreen: React.FC<StudentDatabaseScreenProps> = ({ on
             <Users className={`w-4 h-4 ${selectedBatch === 'all' ? 'text-white' : 'text-blue-600'}`} />
           </div>
           <div className="text-2xl sm:text-3xl font-black font-heading mt-1">
-            {students.length}
+            {countsSummary.totalUnique}
           </div>
           <div className={`text-[11px] font-medium truncate ${selectedBatch === 'all' ? 'text-blue-100' : 'text-slate-500'}`}>
             All Batches Combined
@@ -587,7 +549,7 @@ export const StudentDatabaseScreen: React.FC<StudentDatabaseScreenProps> = ({ on
           </div>
           <div className="text-2xl sm:text-3xl font-black font-heading mt-1">
             <span className={selectedBatch === '2024-27' ? 'text-white' : 'text-emerald-600'}>
-              {students.filter(s => matchesBatch(s.batch, '2024-27')).length}
+              {countsSummary.byBatch['2024-27']}
             </span>
           </div>
           <div className={`text-[11px] font-medium truncate ${selectedBatch === '2024-27' ? 'text-blue-100' : 'text-slate-500'}`}>
@@ -612,7 +574,7 @@ export const StudentDatabaseScreen: React.FC<StudentDatabaseScreenProps> = ({ on
           </div>
           <div className="text-2xl sm:text-3xl font-black font-heading mt-1">
             <span className={selectedBatch === '2025-28' ? 'text-white' : 'text-blue-600'}>
-              {students.filter(s => matchesBatch(s.batch, '2025-28')).length}
+              {countsSummary.byBatch['2025-28']}
             </span>
           </div>
           <div className={`text-[11px] font-medium truncate ${selectedBatch === '2025-28' ? 'text-blue-100' : 'text-slate-500'}`}>
@@ -637,7 +599,7 @@ export const StudentDatabaseScreen: React.FC<StudentDatabaseScreenProps> = ({ on
           </div>
           <div className="text-2xl sm:text-3xl font-black font-heading mt-1">
             <span className={selectedBatch === '2026-29' ? 'text-white' : 'text-purple-600'}>
-              {students.filter(s => matchesBatch(s.batch, '2026-29')).length}
+              {countsSummary.byBatch['2026-29']}
             </span>
           </div>
           <div className={`text-[11px] font-medium truncate ${selectedBatch === '2026-29' ? 'text-blue-100' : 'text-slate-500'}`}>
@@ -1597,27 +1559,85 @@ export const StudentDatabaseScreen: React.FC<StudentDatabaseScreenProps> = ({ on
                 </div>
               </div>
 
-              {/* Warning alerts if missing or duplicates */}
-              {(duplicates.length > 0 || missingRollCount > 0) && (
+              {/* Warning alerts if missing, duplicates, or invalid records */}
+              {(duplicates.length > 0 || missingRollCount > 0 || importInvalidRecords.length > 0) && (
                 <div className="space-y-2">
                   {duplicates.length > 0 && (
                     <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2">
                       <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
                       <span>
-                        ଡୁପ୍ଲିକେଟ୍ ରୋଲ୍ ନମ୍ବର: {duplicates.slice(0, 5).join(', ')} (ସ୍ୱୟଂଚାଳିତ ଭାବେ ଅପଡେଟ୍ ହେବ)।
+                        Excel ରେ {duplicates.length} ଟି ଡୁପ୍ଲିକେଟ୍ ରୋଲ୍ ନମ୍ବର ({duplicates.slice(0, 5).join(', ')}{duplicates.length > 5 ? '...' : ''}) ମିଳିଛି — କେବଳ ଅନନ୍ୟ ଛାତ୍ର ଗଣନା ହେବ।
                       </span>
                     </div>
                   )}
-                  {missingRollCount > 0 && (
-                    <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-center gap-2">
-                      <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
-                      <span>
-                        {missingRollCount} ଟି ଧାଡ଼ିରେ ରୋଲ୍ ନମ୍ବର ନାହିଁ ଏବଂ ତାହା ବାଦ୍ ଦିଆଯିବ।
-                      </span>
+                  {(missingRollCount > 0 || importInvalidRecords.length > 0) && (
+                    <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs space-y-1">
+                      <div className="flex items-center gap-2 font-bold">
+                        <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                        <span>
+                          {importInvalidRecords.length || missingRollCount} ଟି ଅସମ୍ପୂର୍ଣ୍ଣ ବା ତ୍ରୁଟିପୂର୍ଣ୍ଣ ଧାଡ଼ି ଚିହ୍ନଟ ହୋଇଛି (Invalid/Incomplete Rows Flagged):
+                        </span>
+                      </div>
+                      {importInvalidRecords.slice(0, 4).map((rec, i) => (
+                        <div key={i} className="text-[11px] text-rose-800 pl-6">
+                          Row {rec.rowNumber}{rec.rollNo ? ` (${rec.rollNo})` : ''}: {rec.reason}
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>
               )}
+
+              {/* Accurate Import Preview Summary Card */}
+              {(() => {
+                const existingRollSet = new Set(students.map((s) => normalizeRollNo(s.rollNo)));
+                const matchingCount = importPreview.filter((s) => existingRollSet.has(normalizeRollNo(s.rollNo))).length;
+                const newCount = importPreview.length - matchingCount;
+                const projectedTotal = importMode === 'replace' ? importPreview.length : countsSummary.totalUnique + newCount;
+
+                return (
+                  <div className="p-3.5 rounded-2xl bg-slate-900 text-white text-xs space-y-2.5">
+                    <div className="font-bold text-slate-200 flex items-center justify-between">
+                      <span>📊 Import Preview Summary (ଆମଦାନୀ ପୂର୍ବ ସାରାଂଶ)</span>
+                      <span className="px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-200 font-mono text-[11px]">
+                        Projected Final Count: {projectedTotal}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-center">
+                      <div className="p-2 rounded-xl bg-white/10">
+                        <div className="text-[10px] text-slate-300">Total Excel Rows</div>
+                        <div className="font-black text-sm font-mono">{importTotalRows}</div>
+                      </div>
+                      <div className="p-2 rounded-xl bg-emerald-500/20">
+                        <div className="text-[10px] text-emerald-200">Valid Unique</div>
+                        <div className="font-black text-sm font-mono text-emerald-300">{importPreview.length}</div>
+                      </div>
+                      <div className="p-2 rounded-xl bg-blue-500/20">
+                        <div className="text-[10px] text-blue-200">New Students</div>
+                        <div className="font-black text-sm font-mono text-blue-300">{newCount}</div>
+                      </div>
+                      <div className="p-2 rounded-xl bg-indigo-500/20">
+                        <div className="text-[10px] text-indigo-200">Existing Match</div>
+                        <div className="font-black text-sm font-mono text-indigo-300">{matchingCount}</div>
+                      </div>
+                      <div className="p-2 rounded-xl bg-amber-500/20">
+                        <div className="text-[10px] text-amber-200">Duplicate Rows</div>
+                        <div className="font-black text-sm font-mono text-amber-300">{duplicates.length}</div>
+                      </div>
+                      <div className="p-2 rounded-xl bg-rose-500/20">
+                        <div className="text-[10px] text-rose-200">Invalid Skipped</div>
+                        <div className="font-black text-sm font-mono text-rose-300">{missingRollCount}</div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-slate-300">
+                      <span>Batch Breakdown:</span>
+                      <span className="font-mono text-emerald-300">2024-27: {importBatchCounts['2024-27'] || 0}</span>
+                      <span className="font-mono text-blue-300">2025-28: {importBatchCounts['2025-28'] || 0}</span>
+                      <span className="font-mono text-purple-300">2026-29: {importBatchCounts['2026-29'] || 0}</span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Column Mapping Selectors */}
               <div className="bg-slate-50 p-3 sm:p-4 rounded-2xl border border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
@@ -1700,24 +1720,58 @@ export const StudentDatabaseScreen: React.FC<StudentDatabaseScreenProps> = ({ on
                 </table>
               </div>
 
-              {/* Replace Existing List Option */}
-              <label className="flex items-center gap-2.5 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-950 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={replaceExistingOnImport}
-                  onChange={(e) => setReplaceExistingOnImport(e.target.checked)}
-                  className="w-4 h-4 rounded text-blue-600 shrink-0"
-                />
-                <span>
-                  ପୁରୁଣା ଛାତ୍ର ତାଲିକା ସମ୍ପୂର୍ଣ୍ଣ ହଟାଇ ନୂଆ ତାଲିକା ସେଭ୍ କରନ୍ତୁ (Wipe old student list &amp; save new Excel data only)
-                </span>
-              </label>
+              {/* Explicit Import Mode Selector: Option A (Update Existing) vs Option B (Replace All) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <label
+                  className={`flex items-start gap-2.5 p-3 rounded-2xl border cursor-pointer transition-all ${
+                    importMode === 'update'
+                      ? 'bg-blue-50 border-blue-400 ring-2 ring-blue-200 text-blue-950'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="studentImportMode"
+                    checked={importMode === 'update'}
+                    onChange={() => setImportMode('update')}
+                    className="mt-0.5 shrink-0"
+                  />
+                  <div>
+                    <div className="font-bold">Option A: Update Existing Student Data</div>
+                    <div className="text-[11px] opacity-80 mt-0.5">
+                      Match by unique Roll No, update matching records, add new students, &amp; keep existing unlisted students safe.
+                    </div>
+                  </div>
+                </label>
+
+                <label
+                  className={`flex items-start gap-2.5 p-3 rounded-2xl border cursor-pointer transition-all ${
+                    importMode === 'replace'
+                      ? 'bg-amber-50 border-amber-400 ring-2 ring-amber-200 text-amber-950'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="studentImportMode"
+                    checked={importMode === 'replace'}
+                    onChange={() => setImportMode('replace')}
+                    className="mt-0.5 shrink-0"
+                  />
+                  <div>
+                    <div className="font-bold">Option B: Replace All Student Data</div>
+                    <div className="text-[11px] opacity-80 mt-0.5">
+                      Wipe old student &amp; enrolment list and save ONLY this Excel data (Questions, attendance &amp; scores remain safe).
+                    </div>
+                  </div>
+                </label>
+              </div>
             </div>
 
             {/* Always-Visible Pinned Bottom Confirmation Footer */}
             <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0 bg-white">
               <span className="text-xs text-slate-600 font-bold">
-                ସମୁଦାୟ ଆମଦାନୀ ହେବାକୁ ଥିବା ଛାତ୍ର: <span className="text-blue-700 text-sm">{importPreview.length}</span> ({importEnrolmentsPreview.length} Course Enrolments)
+                ମୋଟ୍ ବୈଧ ଅନନ୍ୟ ଛାତ୍ର: <span className="text-blue-700 text-sm">{importPreview.length}</span> ({importEnrolmentsPreview.length} Course Enrolments)
               </span>
               <div className="flex items-center gap-2 w-full sm:w-auto">
                 <button
@@ -1728,9 +1782,13 @@ export const StudentDatabaseScreen: React.FC<StudentDatabaseScreenProps> = ({ on
                 </button>
                 <button
                   onClick={confirmImport}
-                  className="flex-2 sm:flex-initial px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black shadow-md active:scale-95 transition-all cursor-pointer"
+                  className={`flex-2 sm:flex-initial px-5 py-2.5 rounded-xl text-white text-xs font-black shadow-md active:scale-95 transition-all cursor-pointer ${
+                    importMode === 'replace' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-blue-600 hover:bg-blue-500'
+                  }`}
                 >
-                  ଆମଦାନୀ ନିଶ୍ଚିତ କରନ୍ତୁ ({importPreview.length} Students)
+                  {importMode === 'replace'
+                    ? `Replace All (${importPreview.length} Students)`
+                    : `Update / Import (${importPreview.length} Students)`}
                 </button>
               </div>
             </div>

@@ -441,7 +441,7 @@ async function executeGeminiChat(options: ChatRequestOptions): Promise<string> {
     },
     generationConfig: {
       temperature: 0.4,
-      maxOutputTokens: 2500
+      maxOutputTokens: 8192
     }
   };
 
@@ -558,8 +558,8 @@ async function executeOpenAIChat(options: ChatRequestOptions): Promise<string> {
     body: JSON.stringify({
       model: apiModel,
       messages: formattedMessages,
-      temperature: 0.5,
-      max_tokens: 2500
+      temperature: 0.4,
+      max_tokens: 8192
     }),
     signal
   });

@@ -12,13 +12,81 @@ export interface ColumnMapping {
   status: string;
 }
 
+export interface InvalidImportRecord {
+  rowNumber: number;
+  rollNo?: string;
+  name?: string;
+  reason: string;
+}
+
 export interface ParseResult {
   headers: string[];
   rawRows: any[];
+  totalRows: number;
+  validUniqueCount: number;
   parsedStudents: Omit<Student, 'id'>[];
   parsedEnrolments: Omit<CourseEnrolment, 'id'>[];
   duplicates: string[];
   missingRolls: number;
+  invalidRecords: InvalidImportRecord[];
+  batchCounts: Record<string, number>;
+}
+
+export function normalizeRollNo(rollNo?: string | null): string {
+  return String(rollNo || '').trim().replace(/\s+/g, '').toUpperCase();
+}
+
+export function inferBatchFromRollNo(rollNo?: string | null): string {
+  const clean = normalizeRollNo(rollNo);
+  if (/^BA24/i.test(clean) || /^24/i.test(clean) || /^BA23/i.test(clean)) return '2024-27';
+  if (/^BA25/i.test(clean) || /^25/i.test(clean)) return '2025-28';
+  if (/^BA26/i.test(clean) || /^26/i.test(clean)) return '2026-29';
+  return '';
+}
+
+export function normalizeBatchValue(
+  rawBatch?: string | null,
+  rollNo?: string | null,
+  fallbackBatch?: string
+): { batch: string; warning?: string } {
+  const raw = String(rawBatch || '').trim();
+  const inferred = inferBatchFromRollNo(rollNo);
+
+  // Detect Excel timestamp/date strings accidentally stored in Batch column (e.g. "26/9/2026, 10:47:57 am")
+  const looksLikeTimestamp =
+    raw.length > 0 &&
+    (/\d{1,2}[\/]\d{1,2}[\/]\d{2,4}/.test(raw) || /\d{1,2}:\d{2}/.test(raw) || /\b(?:am|pm)\b/i.test(raw));
+
+  if (!raw || looksLikeTimestamp) {
+    return {
+      batch: inferred || fallbackBatch || '2024-27',
+      warning: looksLikeTimestamp ? `Batch column had timestamp "${raw}" — inferred "${inferred || fallbackBatch || '2024-27'}" from Roll No.` : undefined
+    };
+  }
+
+  const compact = raw.replace(/\s+/g, '');
+  if (/^(?:20)?24[-–/](?:20)?27$/i.test(compact) || compact === '2024') {
+    return { batch: '2024-27' };
+  }
+  if (/^(?:20)?25[-–/](?:20)?28$/i.test(compact) || compact === '2025') {
+    return { batch: '2025-28' };
+  }
+  if (/^(?:20)?26[-–/](?:20)?29$/i.test(compact) || compact === '2026') {
+    return { batch: '2026-29' };
+  }
+
+  // Fallback check if unrecognized batch value
+  if (inferred) {
+    return {
+      batch: inferred,
+      warning: `Unrecognized batch "${raw}" — mapped to "${inferred}" using Roll No prefix.`
+    };
+  }
+
+  return {
+    batch: fallbackBatch || '2024-27',
+    warning: `Unrecognized batch "${raw}" — defaulted to "${fallbackBatch || '2024-27'}".`
+  };
 }
 
 // Read and parse an Excel (.xlsx) or CSV file
@@ -40,7 +108,9 @@ export async function parseStudentFile(file: File): Promise<{ headers: string[];
         }
 
         const headers = (rawJson[0] as any[]).map(h => String(h || '').trim());
-        const rows = rawJson.slice(1).filter(r => r && r.length > 0);
+        const rows = rawJson.slice(1).filter(
+          (r) => Array.isArray(r) && r.some((cell) => String(cell ?? '').trim().length > 0)
+        );
 
         resolve({ headers, rawRows: rows });
       } catch (err) {
@@ -97,7 +167,7 @@ export function mapRowsToStudents(
     } else if (lower.includes('minor') || lower.includes('core-ii') || lower.includes('core-iii') || lower.includes('core 2') || lower.includes('core 3')) {
       const sem = detectSemesterFromHeader(h, '');
       minorIndices.push({ index: idx, label: h, semester: sem });
-    } else if (lower.includes('mdc') || lower.includes('mcb') || lower.includes('multidiscipl')) {
+    } else if (lower.includes('mdc') || lower.includes('mcb') || lower.includes('multi')) {
       const sem = detectSemesterFromHeader(h, 'Semester I');
       mdcIndices.push({ index: idx, label: h, semester: sem });
     } else if (lower.includes('aec') || lower.includes('ability')) {
@@ -114,34 +184,70 @@ export function mapRowsToStudents(
 
   const isNepSpreadsheet = (majorIndices.length > 0 || minorIndices.length > 0 || mdcIndices.length > 0 || aecIndices.length > 0);
 
-  const seenRolls = new Set<string>();
+  const seenRolls = new Map<string, number>();
   const duplicates: string[] = [];
+  const invalidRecords: InvalidImportRecord[] = [];
   let missingRolls = 0;
   const parsedStudents: Omit<Student, 'id'>[] = [];
   const parsedEnrolments: Omit<CourseEnrolment, 'id'>[] = [];
+  const batchCounts: Record<string, number> = { '2024-27': 0, '2025-28': 0, '2026-29': 0 };
   const now = new Date().toISOString();
 
-  rawRows.forEach((row) => {
-    const rollNo = rollIndex !== -1 && row[rollIndex] ? String(row[rollIndex]).trim() : '';
+  rawRows.forEach((row, rowIdx) => {
+    const excelRowNum = rowIdx + 2; // 1-indexed + header row
+    const rawRoll = rollIndex !== -1 && row[rollIndex] ? String(row[rollIndex]).trim() : '';
+    const rollNo = normalizeRollNo(rawRoll);
     const name = nameIndex !== -1 && row[nameIndex] ? String(row[nameIndex]).trim() : '';
 
     if (!rollNo) {
       missingRolls++;
+      invalidRecords.push({
+        rowNumber: excelRowNum,
+        name: name || undefined,
+        reason: 'Missing Roll Number'
+      });
+      return;
+    }
+
+    if (!name) {
+      invalidRecords.push({
+        rowNumber: excelRowNum,
+        rollNo,
+        reason: 'Missing Student Name'
+      });
       return;
     }
 
     if (seenRolls.has(rollNo)) {
       duplicates.push(rollNo);
-    } else {
-      seenRolls.add(rollNo);
+      // Do NOT add duplicate rows as extra students — update existing entry in-place for clean unique count
+      const existingIdx = seenRolls.get(rollNo)!;
+      parsedStudents.splice(existingIdx, 1);
+      // Remove previous enrolments of this duplicate rollNo before re-adding latest row's enrolments
+      for (let i = parsedEnrolments.length - 1; i >= 0; i--) {
+        if (parsedEnrolments[i].rollNo === rollNo) {
+          parsedEnrolments.splice(i, 1);
+        }
+      }
+      // Adjust batch counts
+      // Recalculated cleanly at the end from parsedStudents
+      // Update map indices for shifted elements
+      for (const [k, v] of seenRolls.entries()) {
+        if (v > existingIdx) seenRolls.set(k, v - 1);
+      }
     }
 
-    // Determine Batch with intelligent normalization
+    // Determine Batch strictly & accurately (never corrupt from timestamps or missing Batch column!)
     const rowBatch = batchIndex !== -1 && row[batchIndex] ? String(row[batchIndex]).trim() : '';
-    let batch = rowBatch || options?.defaultBatch || '2024-27';
-    if (batch.includes('24') || batch.includes('2024')) batch = '2024-27';
-    else if (batch.includes('25') || batch.includes('2025')) batch = '2025-28';
-    else if (batch.includes('26') || batch.includes('2026')) batch = '2026-29';
+    const { batch, warning: batchWarning } = normalizeBatchValue(rowBatch, rollNo, options?.defaultBatch);
+    if (batchWarning && rowBatch && !/\d{1,2}\/\d{1,2}\/\d{2,4}/.test(rowBatch)) {
+      invalidRecords.push({
+        rowNumber: excelRowNum,
+        rollNo,
+        name,
+        reason: batchWarning
+      });
+    }
 
     // Determine Department
     let department = deptIndex !== -1 && row[deptIndex] ? String(row[deptIndex]).trim() : '';
@@ -302,6 +408,7 @@ export function mapRowsToStudents(
 
     parsedEnrolments.push(...studentEnrolments);
 
+    seenRolls.set(rollNo, parsedStudents.length);
     parsedStudents.push({
       rollNo,
       name: name || 'Student ' + rollNo,
@@ -317,13 +424,21 @@ export function mapRowsToStudents(
     });
   });
 
+  for (const st of parsedStudents) {
+    batchCounts[st.batch] = (batchCounts[st.batch] || 0) + 1;
+  }
+
   return {
     headers,
     rawRows,
+    totalRows: rawRows.length,
+    validUniqueCount: parsedStudents.length,
     parsedStudents,
     parsedEnrolments,
     duplicates,
-    missingRolls
+    missingRolls,
+    invalidRecords,
+    batchCounts
   };
 }
 

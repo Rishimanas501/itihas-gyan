@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { db, initDatabaseDefaults } from './db';
 import type { Question, QuizSession, AppSettings } from './types';
 import { downloadStudentImportTemplate } from './services/excelService';
+import { getUniqueStudentCountFromDb } from './services/studentDataService';
 import { apiUrl, setConfiguredServerUrl } from './services/serverConfig';
 
 // Layout & Navigation Components
@@ -114,7 +115,7 @@ export function App() {
 
   const refreshCounts = async () => {
     try {
-      const sCount = await db.students.count();
+      const sCount = await getUniqueStudentCountFromDb();
       const qCount = await db.questions.count();
       const sesCount = await db.sessions.count();
       const allScores = await db.scores.toArray();

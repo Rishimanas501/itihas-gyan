@@ -56,6 +56,9 @@ import {
   normalizeQuestionForComparison,
   scanDuplicatesInQuestions,
   autoSolveAndCompleteHistoryQuestions,
+  convertQuestionFormat,
+  buildUniversalAiPrompt,
+  parseAiStructuredResponse,
   type DuplicateScanResult
 } from '../services/aiGenerator';
 import { 
@@ -69,6 +72,7 @@ export interface ParsedQuestionItem extends Question {
   isDuplicate?: boolean;
   skipThis?: boolean;
   matchedQuestion?: string;
+  hasManualEdit?: boolean;
 }
 
 export interface ChapterChatMessage {
@@ -170,6 +174,7 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
 
   // Smart Paste Requirements
   const [smartPasteTargetPattern, setSmartPasteTargetPattern] = useState<'auto' | 'mcq' | 'blanks' | 'true_false' | 'short' | 'long'>('auto');
+  const [smartPasteTargetMarks, setSmartPasteTargetMarks] = useState<number>(1);
   const [smartPasteTargetLanguage, setSmartPasteTargetLanguage] = useState<'bilingual' | 'odia' | 'english'>('bilingual');
 
   // Chapter AI Generator Modal States
@@ -544,6 +549,7 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
       subject: selectedPaper?.subject || selectedPaper?.name,
       paper: selectedPaper?.name,
       topic: selectedChapter?.name,
+      marks: smartPasteTargetMarks,
       language: smartPasteTargetLanguage === 'odia' ? 'odia' : smartPasteTargetLanguage === 'english' ? 'english' : 'bilingual'
     });
 
@@ -552,7 +558,13 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
       return;
     }
 
-    applyParsedQuestions(parsed);
+    const converted = autoSolveAndCompleteHistoryQuestions(
+      parsed,
+      smartPasteTargetPattern,
+      smartPasteTargetLanguage,
+      smartPasteTargetMarks
+    );
+    applyParsedQuestions(converted);
   };
 
   const handleConvertPastedTextWithAi = async () => {
@@ -565,15 +577,18 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
     setIsConvertingWithAi(true);
     setPasteError(null);
 
-    // 1. Always parse user's input directly first (supports all 20+ Odia/English numbers, bottom Answer Keys, inline answers)
-    const directQuestions = parseAndConvertPastedText(smartPasteRawText, {
+    const baseMeta: Partial<Question> = {
       paperId: selectedPaper.id,
       chapterId: selectedChapter.id,
       subject: selectedPaper.subject || selectedPaper.name,
       paper: selectedPaper.name,
       topic: selectedChapter.name,
+      marks: smartPasteTargetMarks,
       language: smartPasteTargetLanguage === 'odia' ? 'odia' : smartPasteTargetLanguage === 'english' ? 'english' : 'bilingual'
-    });
+    };
+
+    // 1. Always parse user's input directly first (supports all 20+ Odia/English numbers, bottom Answer Keys, inline answers, facts)
+    const directQuestions = parseAndConvertPastedText(smartPasteRawText, baseMeta);
 
     // Check if an online AI provider (user key or server env key) is available
     let activeProvider = (appSettings?.defaultAiProvider as any) || 'existing';
@@ -605,19 +620,19 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
       (activeProvider === 'gemini' && (hasGeminiKey || serverKeys.hasServerGeminiKey)) ||
       (activeProvider === 'openai' && (hasOpenAiKey || serverKeys.hasServerOpenAiKey));
 
-    // Check if every parsed question already has a real answer AND doesn't need cloud AI synthesis
-    const allHaveAnswers =
+    // Local fast path ONLY when offline OR user pasted complete Q&As in auto mode with 1-mark default
+    const allHaveAnswersAndStructure =
       directQuestions.length > 0 &&
       directQuestions.every((q) => Boolean(q.correctAnswer && q.correctAnswer.trim().length > 0)) &&
       directQuestions.every((q) => q.question.includes('?') || /_{2,}|\.{3,}/.test(q.question) || (q.options && q.options.length >= 2));
 
-    // If cloud AI is NOT configured (offline mode), OR all questions already have full answers & only need local format conversion:
-    if (!canUseCloudAi || (allHaveAnswers && smartPasteTargetPattern === 'auto')) {
+    if (!canUseCloudAi || (allHaveAnswersAndStructure && smartPasteTargetPattern === 'auto' && smartPasteTargetMarks === 1)) {
       if (directQuestions.length > 0) {
         const solved = autoSolveAndCompleteHistoryQuestions(
           directQuestions,
           smartPasteTargetPattern,
-          smartPasteTargetLanguage
+          smartPasteTargetLanguage,
+          smartPasteTargetMarks
         );
         applyParsedQuestions(solved);
         setIsConvertingWithAi(false);
@@ -625,54 +640,17 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
       }
     }
 
-    // 2. Call Online AI (or intelligent fallback) to analyze any format (questions, only answers, blanks, notes) and convert to target format
+    // 2. Call Online AI using structured JSON/Universal prompt (supports all 12 input types, target format & marks)
     const chapName = selectedChapter.nameOdia || selectedChapter.name;
     const paperName = selectedPaper.nameOdia || selectedPaper.name;
-
-    let patternInstruction = '';
-    if (smartPasteTargetPattern === 'mcq') {
-      patternInstruction = 'Convert EVERY item into Multiple Choice Questions (MCQs). Every question MUST have 4 distinct options labelled (A), (B), (C), (D), with Ans: and Exp:. Preserve any answers already provided by the teacher.';
-    } else if (smartPasteTargetPattern === 'blanks') {
-      patternInstruction = 'Convert EVERY item into Fill-in-the-Blanks questions with ________ blank, followed by Ans: (the exact word/phrase that fills the blank) and Exp:.';
-    } else if (smartPasteTargetPattern === 'true_false') {
-      patternInstruction = 'Convert EVERY item into True or False statements, followed by Ans: True or False and Exp:.';
-    } else if (smartPasteTargetPattern === 'short') {
-      patternInstruction = 'Convert EVERY item into 2-mark short questions with concise accurate Ans: and Exp:.';
-    } else if (smartPasteTargetPattern === 'long') {
-      patternInstruction = 'Convert EVERY item into 5-mark comprehensive questions with detailed Ans: and Exp:.';
-    } else {
-      patternInstruction = 'Analyze the input text carefully. Keep all questions and answers provided by the teacher intact (do NOT drop any numbered question). If answers are missing, solve them accurately. If only answers or keywords are given, generate complete questions for each one.';
-    }
-
-    const langInstruction = smartPasteTargetLanguage === 'odia'
-      ? 'Generate output strictly in Odia language.'
-      : smartPasteTargetLanguage === 'english'
-      ? 'Generate output in English language.'
-      : 'Generate output in Bilingual format (Odia question followed by English translation, keeping teacher input language clear).';
-
-    const aiPrompt = `You are an expert History Professor for College Examination in Odisha.
-Subject/Paper: "${paperName}"
-Chapter: "${chapName}"
-
-TEACHER INPUT (May contain numbered questions 1..N, fill-in-the-blanks with or without answers, bottom answer keys, MCQs, only answers, key terms, or study notes):
-"""
-${smartPasteRawText.trim()}
-"""
-
-INSTRUCTIONS:
-1. Process ALL items in the teacher input without skipping any question (preserve exact count).
-2. ${patternInstruction}
-3. ${langInstruction}
-4. Format EVERY question strictly using standard numbering (1., 2., 3., ...) like:
-1. [Question Text]
-(A) [Option A] (only if MCQ)
-(B) [Option B] (only if MCQ)
-(C) [Option C] (only if MCQ)
-(D) [Option D] (only if MCQ)
-Ans: [Exact Correct Answer]
-Exp: [Brief historical explanation]
-
-Return only the formatted questions.`;
+    const aiPrompt = buildUniversalAiPrompt({
+      rawText: smartPasteRawText,
+      paperName,
+      chapterName: chapName,
+      targetPattern: smartPasteTargetPattern,
+      targetMarks: smartPasteTargetMarks,
+      targetLanguage: smartPasteTargetLanguage
+    });
 
     try {
       const res = await sendChatMessage({
@@ -684,32 +662,36 @@ Return only the formatted questions.`;
         geminiApiKey: appSettings?.geminiApiKey,
         openaiApiKey: appSettings?.openaiApiKey,
         historyEra: 'all',
-        examFormat: smartPasteTargetPattern === 'mcq' ? 'mcqs' : smartPasteTargetPattern === 'short' ? '2-mark' : '1-mark',
+        examFormat:
+          smartPasteTargetPattern === 'mcq'
+            ? 'mcqs'
+            : smartPasteTargetMarks >= 5
+            ? '5-mark'
+            : smartPasteTargetMarks === 2
+            ? '2-mark'
+            : '1-mark',
         targetLanguage: smartPasteTargetLanguage === 'odia' ? 'odia' : smartPasteTargetLanguage === 'english' ? 'english' : 'bilingual',
         existingQuestionsToAvoid: []
       });
 
-      const parsed = parseAndConvertPastedText(res, {
-        paperId: selectedPaper.id,
-        chapterId: selectedChapter.id,
-        subject: selectedPaper.subject || selectedPaper.name,
-        paper: selectedPaper.name,
-        topic: selectedChapter.name,
-        language: smartPasteTargetLanguage === 'odia' ? 'odia' : smartPasteTargetLanguage === 'english' ? 'english' : 'bilingual'
+      const parsedAi = parseAiStructuredResponse(res, {
+        ...baseMeta,
+        targetPattern: smartPasteTargetPattern,
+        targetMarks: smartPasteTargetMarks,
+        targetLanguage: smartPasteTargetLanguage
       });
 
-      if (parsed.length > 0) {
-        const finalized = autoSolveAndCompleteHistoryQuestions(
-          parsed,
-          smartPasteTargetPattern,
-          smartPasteTargetLanguage
-        );
-        applyParsedQuestions(finalized);
+      // Protect against Online AI dropping numbered questions from structured teacher input
+      if (parsedAi.length > 0 && parsedAi.length >= directQuestions.length) {
+        applyParsedQuestions(parsedAi);
+      } else if (parsedAi.length > 0 && directQuestions.length === 0) {
+        applyParsedQuestions(parsedAi);
       } else if (directQuestions.length > 0) {
         const solved = autoSolveAndCompleteHistoryQuestions(
           directQuestions,
           smartPasteTargetPattern,
-          smartPasteTargetLanguage
+          smartPasteTargetLanguage,
+          smartPasteTargetMarks
         );
         applyParsedQuestions(solved);
       } else {
@@ -721,7 +703,8 @@ Return only the formatted questions.`;
         const solved = autoSolveAndCompleteHistoryQuestions(
           directQuestions,
           smartPasteTargetPattern,
-          smartPasteTargetLanguage
+          smartPasteTargetLanguage,
+          smartPasteTargetMarks
         );
         applyParsedQuestions(solved);
       } else {
@@ -730,6 +713,78 @@ Return only the formatted questions.`;
     } finally {
       setIsConvertingWithAi(false);
     }
+  };
+
+  const handleDynamicConvertSingleCard = (
+    idx: number,
+    newPattern: QuestionPattern,
+    newMarks?: number
+  ) => {
+    const q = parsedPastedQuestions[idx];
+    if (!q) return;
+
+    if (q.hasManualEdit) {
+      const proceed = window.confirm(
+        'ଆପଣ ଏହି ପ୍ରଶ୍ନରେ ହାତରେ ପରିବର୍ତ୍ତନ କରିଛନ୍ତି। ନୂଆ ଫର୍ମାଟ୍/ମାର୍କ ଅନୁସାରେ ସ୍ୱୟଂକ୍ରିୟ ରୂପାନ୍ତର କରିବେ କି? (Cancel କଲେ ଆପଣଙ୍କ ସମ୍ପାଦିତ ପାଠ୍ୟ ସୁରକ୍ଷିତ ରହିବ)'
+      );
+      if (!proceed) {
+        handleUpdateParsedQuestion(idx, {
+          ...q,
+          pattern: newPattern,
+          marks: newMarks ?? q.marks,
+          options: newPattern === 'mcq' ? (q.options?.length === 4 ? q.options : ['', '', '', '']) : newPattern === 'true_false' ? ['ସତ୍ୟ (True)', 'ମିଥ୍ୟା (False)'] : undefined
+        });
+        return;
+      }
+    }
+
+    const converted = convertQuestionFormat(q, {
+      targetPattern: newPattern,
+      targetMarks: newMarks ?? q.marks,
+      targetLanguage: smartPasteTargetLanguage,
+      allQuestions: parsedPastedQuestions
+    });
+    handleUpdateParsedQuestion(idx, {
+      ...q,
+      ...converted,
+      hasManualEdit: false
+    });
+  };
+
+  const handleDynamicConvertAllCards = (
+    newPattern: 'auto' | 'mcq' | 'blanks' | 'true_false' | 'short' | 'long',
+    newMarks?: number
+  ) => {
+    const hasEdits = parsedPastedQuestions.some((q) => q.hasManualEdit);
+    if (hasEdits) {
+      const proceed = window.confirm(
+        'କିଛି ପ୍ରଶ୍ନରେ ଆପଣ ହାତରେ ପରିବର୍ତ୍ତନ କରିଛନ୍ତି। କେବଳ ଅଣ-ସମ୍ପାଦିତ ପ୍ରଶ୍ନଗୁଡ଼ିକୁ ରୂପାନ୍ତର କରିବେ କି? (OK = ହାତରେ ସମ୍ପାଦିତ ପ୍ରଶ୍ନ ସୁରକ୍ଷିତ ରଖି ଅନ୍ୟ ସବୁ ରୂପାନ୍ତର କରନ୍ତୁ)'
+      );
+      if (!proceed) return;
+    }
+
+    setSmartPasteTargetPattern(newPattern);
+    if (typeof newMarks === 'number') {
+      setSmartPasteTargetMarks(newMarks);
+    }
+
+    const updated = parsedPastedQuestions.map((q) => {
+      if (q.hasManualEdit) {
+        return q;
+      }
+      const converted = convertQuestionFormat(q, {
+        targetPattern: newPattern,
+        targetMarks: typeof newMarks === 'number' ? newMarks : q.marks,
+        targetLanguage: smartPasteTargetLanguage,
+        allQuestions: parsedPastedQuestions
+      });
+      return {
+        ...q,
+        ...converted,
+        hasManualEdit: false
+      };
+    });
+    setParsedPastedQuestions(updated);
   };
 
   const handleSaveParsedQuestionsToChapter = async () => {
@@ -747,8 +802,9 @@ Return only the formatted questions.`;
     const now = new Date().toISOString();
     try {
       for (const q of questionsToSave) {
+        const { isDuplicate: _d, skipThis: _s, matchedQuestion: _m, hasManualEdit: _h, ...cleanQuestion } = q;
         await db.questions.add({
-          ...q,
+          ...cleanQuestion,
           paperId: selectedPaper.id,
           chapterId: selectedChapter.id,
           subject: selectedPaper.subject || selectedPaper.name,
@@ -1120,8 +1176,9 @@ Return only the formatted questions.`;
     const now = new Date().toISOString();
     try {
       for (const q of questionsToSave) {
+        const { isDuplicate: _d, skipThis: _s, matchedQuestion: _m, hasManualEdit: _h, ...cleanQuestion } = q;
         await db.questions.add({
-          ...q,
+          ...cleanQuestion,
           paperId: selectedPaper.id,
           chapterId: selectedChapter.id,
           subject: selectedPaper.subject || selectedPaper.name,
@@ -2917,23 +2974,46 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                         <span>ଆପଣଙ୍କ ଆବଶ୍ୟକତା (Select Your Requirements):</span>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         {/* Target Question Pattern */}
                         <div>
                           <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                            ପ୍ରଶ୍ନ ଫର୍ମାଟ୍ (Target Question Pattern):
+                            ପ୍ରଶ୍ନ ଫର୍ମାଟ୍ (Question Type):
                           </label>
                           <select
                             value={smartPasteTargetPattern}
-                            onChange={(e) => setSmartPasteTargetPattern(e.target.value as any)}
+                            onChange={(e) => {
+                              const pat = e.target.value as any;
+                              setSmartPasteTargetPattern(pat);
+                              if (pat === 'short' && smartPasteTargetMarks === 1) setSmartPasteTargetMarks(2);
+                              else if (pat === 'long' && smartPasteTargetMarks < 5) setSmartPasteTargetMarks(5);
+                              else if ((pat === 'mcq' || pat === 'blanks' || pat === 'true_false') && smartPasteTargetMarks > 1) setSmartPasteTargetMarks(1);
+                            }}
                             className="w-full px-3 py-2 rounded-xl bg-white border border-purple-200 font-bold text-xs text-purple-950 focus:outline-none focus:border-purple-400"
                           >
-                            <option value="auto">ସ୍ୱୟଂକ୍ରିୟ ଚିହ୍ନଟ (Auto Detect from Text)</option>
-                            <option value="mcq">ବହୁବିକଳ୍ପ (MCQ - 4 Options with Ans & Exp)</option>
-                            <option value="blanks">ଶୂନ୍ୟସ୍ଥାନ ପୂରଣ (Fill in the Blanks)</option>
-                            <option value="true_false">ସତ୍ୟ କିମ୍ବା ମିଥ୍ୟା (True / False)</option>
-                            <option value="short">ସଂକ୍ଷିପ୍ତ ଉତ୍ତର (Short Answer - 2 Marks)</option>
-                            <option value="long">ଦୀର୍ଘ ଉତ୍ତର (Long Answer - 5 Marks)</option>
+                            <option value="auto">ସ୍ୱୟଂକ୍ରିୟ ଚିହ୍ନଟ (Auto Detect)</option>
+                            <option value="mcq">MCQ (4 Options)</option>
+                            <option value="blanks">Fill in the Blanks</option>
+                            <option value="true_false">True / False</option>
+                            <option value="short">Short Answer</option>
+                            <option value="long">Long Answer</option>
+                          </select>
+                        </div>
+
+                        {/* Target Marks */}
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                            ମାର୍କ (Marks):
+                          </label>
+                          <select
+                            value={smartPasteTargetMarks}
+                            onChange={(e) => setSmartPasteTargetMarks(Number(e.target.value))}
+                            className="w-full px-3 py-2 rounded-xl bg-white border border-purple-200 font-bold text-xs text-purple-950 focus:outline-none focus:border-purple-400"
+                          >
+                            <option value={1}>1 Mark (1 Fact / Objective)</option>
+                            <option value={2}>2 Marks (Brief Points)</option>
+                            <option value={5}>5 Marks (Structured Details)</option>
+                            <option value={8}>8 Marks (Detailed Essay)</option>
                           </select>
                         </div>
 
@@ -2967,13 +3047,18 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                 /* STEP 2: PREVIEW & CUSTOMIZE DETECTED QUESTIONS */
                 <div className="space-y-4">
                   {/* Top Bar */}
-                  <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                    <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs">
                         {parsedPastedQuestions.length} ଟି ପ୍ରଶ୍ନ ଚିହ୍ନଟ ହୋଇଛି
                       </span>
+                      {parsedPastedQuestions.some((q) => q.needsReview) && (
+                        <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 font-bold text-xs">
+                          ⚠️ {parsedPastedQuestions.filter((q) => q.needsReview).length} ଟି ସମୀକ୍ଷା ଆବଶ୍ୟକ (Review)
+                        </span>
+                      )}
                       <span className="text-slate-500 text-[11px]">
-                        ସଂରକ୍ଷଣ କରିବା ପୂର୍ବରୁ ଆପଣ ଯେକୌଣସି ବିକଳ୍ପ ବା ଉତ୍ତର ସମ୍ପାଦନା କରିପାରିବେ
+                        ଫର୍ମାଟ୍ କିମ୍ବା ମାର୍କ ବଦଳାଇଲେ ପ୍ରଶ୍ନ ସ୍ୱୟଂକ୍ରିୟ ରୂପାନ୍ତରିତ ହେବ
                       </span>
                     </div>
 
@@ -2984,6 +3069,42 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                     >
                       <span>⬅️ ପାଠ୍ୟ ପରିବର୍ତ୍ତନ</span>
                     </button>
+                  </div>
+
+                  {/* Dynamic Convert-All Toolbar */}
+                  <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-[11px] text-indigo-950 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                      ସମସ୍ତ ପ୍ରଶ୍ନକୁ ଏକାଥରେ ରୂପାନ୍ତର କରନ୍ତୁ (Convert All Dynamically):
+                    </span>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <select
+                        value={smartPasteTargetPattern}
+                        onChange={(e) => {
+                          const pat = e.target.value as any;
+                          const autoMarks = pat === 'short' ? 2 : pat === 'long' ? 5 : smartPasteTargetMarks;
+                          handleDynamicConvertAllCards(pat, autoMarks);
+                        }}
+                        className="px-2.5 py-1 rounded-xl bg-white border border-indigo-200 font-bold text-[11px] text-indigo-950"
+                      >
+                        <option value="auto">Auto Detect</option>
+                        <option value="mcq">MCQ (4 Options)</option>
+                        <option value="blanks">Fill in the Blanks</option>
+                        <option value="true_false">True / False</option>
+                        <option value="short">Short Answer</option>
+                        <option value="long">Long Answer</option>
+                      </select>
+                      <select
+                        value={smartPasteTargetMarks}
+                        onChange={(e) => handleDynamicConvertAllCards(smartPasteTargetPattern, Number(e.target.value))}
+                        className="px-2.5 py-1 rounded-xl bg-white border border-indigo-200 font-bold text-[11px] text-indigo-950"
+                      >
+                        <option value={1}>1 Mark</option>
+                        <option value={2}>2 Marks</option>
+                        <option value={5}>5 Marks</option>
+                        <option value={8}>8 Marks</option>
+                      </select>
+                    </div>
                   </div>
 
                   {/* Duplicate Alert Banner */}
@@ -3045,30 +3166,38 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                                 {idx + 1}
                               </span>
 
-                              {/* Pattern Selector */}
+                              {/* Pattern Selector (Dynamic Conversion) */}
                               <select
                                 value={q.pattern}
                                 onChange={(e) => {
                                   const newPat = e.target.value as QuestionPattern;
-                                  handleUpdateParsedQuestion(idx, {
-                                    ...q,
-                                    pattern: newPat,
-                                    options: newPat === 'mcq' ? (q.options?.length ? q.options : ['', '', '', '']) : undefined
-                                  });
+                                  const suggestedMarks =
+                                    newPat === 'short' && q.marks < 2
+                                      ? 2
+                                      : newPat === 'long' && q.marks < 5
+                                      ? 5
+                                      : newPat === 'mcq' || newPat === 'blanks' || newPat === 'true_false' || newPat === 'one_word'
+                                      ? 1
+                                      : q.marks;
+                                  handleDynamicConvertSingleCard(idx, newPat, suggestedMarks);
                                 }}
                                 className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-bold text-[11px] text-slate-700"
                               >
                                 <option value="mcq">MCQ (4 Options)</option>
-                                <option value="true_false">True / False</option>
                                 <option value="blanks">Fill in the Blanks</option>
-                                <option value="short">Short Q&A</option>
+                                <option value="true_false">True / False</option>
+                                <option value="short">Short Answer</option>
+                                <option value="long">Long Answer</option>
                                 <option value="one_word">One Word</option>
                               </select>
 
-                              {/* Marks Selector */}
+                              {/* Marks Selector (Dynamic Depth Update) */}
                               <select
                                 value={q.marks}
-                                onChange={(e) => handleUpdateParsedQuestion(idx, { ...q, marks: Number(e.target.value) })}
+                                onChange={(e) => {
+                                  const newMarks = Number(e.target.value);
+                                  handleDynamicConvertSingleCard(idx, q.pattern, newMarks);
+                                }}
                                 className="px-2 py-1 rounded-lg bg-white border border-slate-200 font-bold text-[11px] text-slate-700"
                               >
                                 <option value={1}>1 Mark</option>
@@ -3076,6 +3205,17 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                                 <option value={5}>5 Marks</option>
                                 <option value={8}>8 Marks</option>
                               </select>
+
+                              {/* Review Required Badge */}
+                              {q.needsReview && (
+                                <span
+                                  className="px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-900 border border-rose-300 font-bold text-[10px] flex items-center gap-1 shadow-2xs"
+                                  title={q.reviewReason || 'Teacher verification needed'}
+                                >
+                                  <AlertCircle className="w-3 h-3 text-rose-600" />
+                                  <span>ସମୀକ୍ଷା ଆବଶ୍ୟକ (Needs Review)</span>
+                                </span>
+                              )}
 
                               {/* Duplicate Badge */}
                               {q.isDuplicate && (
@@ -3128,6 +3268,13 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                             </div>
                           )}
 
+                          {/* Review Warning Note */}
+                          {q.needsReview && q.reviewReason && (
+                            <div className="text-[11px] text-rose-900 bg-rose-50 p-2.5 rounded-xl border border-rose-200 font-odia leading-relaxed">
+                              <strong>⚠️ ଶିକ୍ଷକ ସମୀକ୍ଷା (Review Note):</strong> {q.reviewReason}
+                            </div>
+                          )}
+
                           {/* Question Text */}
                           <div>
                             <label className="block font-bold text-slate-700 mb-1 text-[11px]">
@@ -3136,7 +3283,7 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                             <textarea
                               rows={2}
                               value={q.question}
-                              onChange={(e) => handleUpdateParsedQuestion(idx, { ...q, question: e.target.value })}
+                              onChange={(e) => handleUpdateParsedQuestion(idx, { ...q, question: e.target.value, hasManualEdit: true })}
                               className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 font-odia font-medium text-xs focus:outline-none focus:border-amber-500"
                             />
                           </div>
@@ -3161,7 +3308,7 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                                     >
                                       <button
                                         type="button"
-                                        onClick={() => handleUpdateParsedQuestion(idx, { ...q, correctAnswer: opt })}
+                                        onClick={() => handleUpdateParsedQuestion(idx, { ...q, correctAnswer: opt, needsReview: false, reviewReason: undefined, hasManualEdit: true })}
                                         className={`w-6 h-6 rounded-lg font-bold text-[10px] flex items-center justify-center shrink-0 transition-colors ${
                                           isCorrect
                                             ? 'bg-emerald-600 text-white shadow-2xs'
@@ -3181,7 +3328,8 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                                           handleUpdateParsedQuestion(idx, {
                                             ...q,
                                             options: newOpts,
-                                            correctAnswer: q.correctAnswer === oldVal ? e.target.value : q.correctAnswer
+                                            correctAnswer: q.correctAnswer === oldVal ? e.target.value : q.correctAnswer,
+                                            hasManualEdit: true
                                           });
                                         }}
                                         placeholder={`Option ${String.fromCharCode(65 + oIdx)}`}
@@ -3206,9 +3354,33 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                               <input
                                 type="text"
                                 value={q.correctAnswer}
-                                onChange={(e) => handleUpdateParsedQuestion(idx, { ...q, correctAnswer: e.target.value })}
+                                onChange={(e) =>
+                                  handleUpdateParsedQuestion(idx, {
+                                    ...q,
+                                    correctAnswer: e.target.value,
+                                    needsReview: e.target.value.trim() ? false : q.needsReview,
+                                    reviewReason: e.target.value.trim() ? undefined : q.reviewReason,
+                                    hasManualEdit: true
+                                  })
+                                }
                                 placeholder="ସଠିକ୍ ଉତ୍ତର ଲେଖନ୍ତୁ..."
                                 className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 font-odia text-xs focus:outline-none focus:border-amber-500"
+                              />
+                            </div>
+                          )}
+
+                          {/* Model Answer for Short / Long / 2+ Marks */}
+                          {(q.pattern === 'short' || q.pattern === 'long' || q.marks >= 2) && (
+                            <div>
+                              <label className="block font-bold text-slate-700 mb-1 text-[11px]">
+                                ଆଦର୍ଶ ଉତ୍ତର ({q.marks} Marks Model Answer):
+                              </label>
+                              <textarea
+                                rows={q.marks >= 5 ? 4 : 2}
+                                value={q.modelAnswer || ''}
+                                onChange={(e) => handleUpdateParsedQuestion(idx, { ...q, modelAnswer: e.target.value, hasManualEdit: true })}
+                                placeholder="ମାର୍କ ଅନୁଯାୟୀ ଆଦର୍ଶ ଉତ୍ତର..."
+                                className="w-full px-3 py-1.5 rounded-xl bg-white border border-slate-200 font-odia text-xs focus:outline-none focus:border-amber-500"
                               />
                             </div>
                           )}
@@ -3221,7 +3393,7 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                             <textarea
                               rows={2}
                               value={q.explanationCorrect || ''}
-                              onChange={(e) => handleUpdateParsedQuestion(idx, { ...q, explanationCorrect: e.target.value })}
+                              onChange={(e) => handleUpdateParsedQuestion(idx, { ...q, explanationCorrect: e.target.value, hasManualEdit: true })}
                               placeholder="ଉତ୍ତରର ଐତିହାସିକ ପ୍ରମାଣ ବା ବ୍ୟାଖ୍ୟା..."
                               className="w-full px-3 py-1.5 rounded-xl bg-white border border-slate-200 font-odia text-xs focus:outline-none focus:border-amber-500"
                             />

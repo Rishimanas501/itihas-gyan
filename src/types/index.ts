@@ -97,6 +97,9 @@ export interface Question {
   academicSession?: string;
   language: QuestionLanguage;
   approved: boolean;
+  needsReview?: boolean;
+  reviewReason?: string;
+  sourceText?: string;
   createdAt: string;
   updatedAt: string;
 }
