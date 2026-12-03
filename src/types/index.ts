@@ -100,6 +100,7 @@ export interface Question {
   needsReview?: boolean;
   reviewReason?: string;
   sourceText?: string;
+  factualAnswer?: string;
   createdAt: string;
   updatedAt: string;
 }

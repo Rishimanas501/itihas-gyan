@@ -686,10 +686,11 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
         ...baseMeta,
         targetPattern: smartPasteTargetPattern,
         targetMarks: smartPasteTargetMarks,
-        targetLanguage: smartPasteTargetLanguage
+        targetLanguage: smartPasteTargetLanguage,
+        sourceRawText: smartPasteRawText
       });
 
-      // Protect against Online AI dropping numbered questions or altering teacher-provided answers
+      // Protect against Online AI dropping numbered questions, altering teacher-provided answers, or omitting blank answers
       if (parsedAi.length > 0 && parsedAi.length >= directQuestions.length) {
         const syncedAi =
           directQuestions.length > 0 && parsedAi.length === directQuestions.length
@@ -699,8 +700,18 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
                 if (origHasAns && aiQ.pattern !== 'true_false' && orig.pattern !== 'true_false') {
                   return {
                     ...aiQ,
-                    correctAnswer: orig.correctAnswer.trim()
+                    correctAnswer: orig.correctAnswer.trim(),
+                    needsReview: false,
+                    reviewReason: undefined
                   };
+                }
+                if (isPlaceholderOrMissingAnswer(aiQ.correctAnswer) && orig) {
+                  return convertQuestionFormat(orig, {
+                    targetPattern: smartPasteTargetPattern,
+                    targetMarks: smartPasteTargetMarks,
+                    targetLanguage: smartPasteTargetLanguage,
+                    allQuestions: directQuestions
+                  });
                 }
                 return aiQ;
               })
@@ -852,7 +863,7 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
     const now = new Date().toISOString();
     try {
       for (const q of questionsToSave) {
-        const { isDuplicate: _d, skipThis: _s, matchedQuestion: _m, hasManualEdit: _h, ...cleanQuestion } = q;
+        const { isDuplicate: _d, skipThis: _s, matchedQuestion: _m, hasManualEdit: _h, factualAnswer: _f, ...cleanQuestion } = q;
         await db.questions.add({
           ...cleanQuestion,
           paperId: selectedPaper.id,
@@ -1226,7 +1237,7 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
     const now = new Date().toISOString();
     try {
       for (const q of questionsToSave) {
-        const { isDuplicate: _d, skipThis: _s, matchedQuestion: _m, hasManualEdit: _h, ...cleanQuestion } = q;
+        const { isDuplicate: _d, skipThis: _s, matchedQuestion: _m, hasManualEdit: _h, factualAnswer: _f, ...cleanQuestion } = q;
         await db.questions.add({
           ...cleanQuestion,
           paperId: selectedPaper.id,

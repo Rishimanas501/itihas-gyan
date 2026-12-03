@@ -219,9 +219,9 @@ function splitParagraphIntoFactBlocks(text: string): string[] {
     return out;
   }
 
-  // Single paragraph with multiple sentences
+  // Single paragraph with multiple sentences (never split right before an inline answer note like "(ହରିଷେଣ।)" or "[Ans: ...]")
   const sentences = text
-    .split(/(?<=[।.!?])\s+/)
+    .split(/(?<=[।.!?])\s+(?![\(\[])/)
     .map((s) => s.trim())
     .filter((s) => s.length > 4);
   return sentences.length > 0 ? sentences : [text.trim()];
@@ -250,12 +250,14 @@ export function parseAndConvertPastedText(rawText: string, meta: Partial<Questio
     }
   }
 
-  // If still a single block with multiple lines/bullets/sentences and no explicit option/Ans block markers
+  // If still a single block with multiple lines/bullets/sentences and no explicit option/Ans/blank markers
   if (rawBlocks.length <= 1) {
     const nonEmptyLines = text.split('\n').map((l) => l.trim()).filter((l) => l.length > 1);
-    const hasExplicitBlockMarkers = nonEmptyLines.some((l) =>
-      /^(?:\([A-Da-dକ-ଘ1-4]\)|[A-Da-dକ-ଘ][\.\)\-]|Ans(?:wer)?|ଉତ୍ତର|Exp(?:lanation)?|ବ୍ୟାଖ୍ୟା)\s*[\:\.\-\–\—]?/i.test(l)
-    );
+    const hasExplicitBlockMarkers =
+      nonEmptyLines.some((l) =>
+        /^(?:\([A-Da-dକ-ଘ1-4]\)|[A-Da-dକ-ଘ][\.\)\-]|Ans(?:wer)?|ଉତ୍ତର|Exp(?:lanation)?|ବ୍ୟାଖ୍ୟା)\s*[\:\.\-\–\—]?/i.test(l)
+      ) ||
+      (nonEmptyLines.length === 1 && /_{2,}|\.{3,}/.test(text));
     if (!hasExplicitBlockMarkers) {
       const splitFacts = splitParagraphIntoFactBlocks(text);
       if (splitFacts.length > 1) {
@@ -315,8 +317,8 @@ function parseSingleQuestionBlock(
   // Regex patterns (Odia + English variants including shorthand "ଉ:" / "ଉତ୍ତର -" / "ସଠିକ ଉତ୍ତର:")
   const ansRegex = /^(?:Ans(?:wer)?|Correct(?:\s*Ans(?:wer)?)?|ଉତ୍ତର|ଉ|ସଠିକ୍?\s*ଉତ୍ତର)\s*[\:\.\-\–\—\=]\s*(.+)$/i;
   const expRegex = /^(?:Exp(?:lanation)?|ବ୍ୟାଖ୍ୟା|Reason|ତଥ୍ୟ)\s*[\:\.\-\–\—\=]\s*(.+)$/i;
-  // Inline answer at end of question line: only when explicitly marked with Ans/ଉତ୍ତର or ->/→ (never break prose on normal "—")
-  const inlineAnsRegex = /\s*(?:[\(\[]\s*(?:Ans(?:wer)?|ଉତ୍ତର|ଉ|ସଠିକ୍?\s*ଉତ୍ତର)\s*[\:\.\-\–\—\=]?\s*([^\)\]]+?)\s*[\)\]]|(?:->|→|(?:—|–)\s*(?:Ans(?:wer)?|ଉତ୍ତର|ଉ)\s*[\:\-\=])\s*([^\n]+))$/i;
+  // Inline answer at end of question line: explicit (Ans: ...) / [ଉତ୍ତର: ...] / -> / →, or blank line ending with "(answer)" / "— answer"
+  const inlineAnsRegex = /\s*(?:[\(\[]\s*(?:Ans(?:wer)?|ଉତ୍ତର|ଉ|ସଠିକ୍?\s*ଉତ୍ତର)\s*[\:\.\-\–\—\=]?\s*([^\)\]]+?)\s*[\)\]]|(?:->|→|(?:—|–)\s*(?:Ans(?:wer)?|ଉତ୍ତର|ଉ)\s*[\:\-\=]?)\s*([^\n?]+))$/i;
 
   // Option prefixes: (A), (B), A., A), [A], a., (କ), (ଖ), (1), 1., etc.
   const optLineRegex = /^(?:\(([A-Da-dକ-ଘ1-4])\)|([A-Da-dକ-ଘ1-4])[\.\)\-]|\b([A-Da-d])\s*[\:\-])\s*(.+)$/;
@@ -375,7 +377,7 @@ function parseSingleQuestionBlock(
       continue;
     }
 
-    // Check inline answer at end of question line: e.g. "... ____ ... (Ans: Numismatics)" or "... -> Numismatics"
+    // Check inline answer at end of question line: e.g. "... ____ ... (Ans: Numismatics)", "... ____ ... -> Numismatics", or blank line ending with "(Numismatics)"
     if (!parsingOptions && !answerStr) {
       const inlineAnsMatch = line.match(inlineAnsRegex);
       if (inlineAnsMatch) {
@@ -383,6 +385,15 @@ function parseSingleQuestionBlock(
         if (extracted) {
           answerStr = extracted;
           line = line.replace(inlineAnsRegex, '').trim();
+        }
+      } else if (/_{2,}|\.{3,}/.test(line)) {
+        const parenBlankAns = line.match(/\s*[\(\[]([^()\[\]]{1,60})[\)\]]\s*[.।]?\s*$/);
+        if (
+          parenBlankAns &&
+          !/^(?:true\s*\/?\s*false|ସତ୍ୟ\s*\/?\s*ମିଥ୍ୟା|fill in|1 mark|2 marks|5 marks|8 marks)$/i.test(parenBlankAns[1].trim())
+        ) {
+          answerStr = parenBlankAns[1].trim();
+          line = line.slice(0, parenBlankAns.index).trim();
         }
       }
     }
@@ -459,7 +470,7 @@ function parseSingleQuestionBlock(
 
   // Resolve Correct Answer (NEVER invent a random fallback like options[0]!)
   let resolvedCorrect = '';
-  const cleanAnsInput = answerStr.replace(/\.$/, '').trim();
+  const cleanAnsInput = answerStr.replace(/[.।]+$/, '').trim();
 
   if (pattern === 'true_false') {
     if (lowerAns.includes('true') || answerStr.includes('ସତ୍ୟ')) {
@@ -1018,13 +1029,13 @@ export const ANCIENT_HISTORY_KNOWLEDGE: HistoryKnowledgeEntry[] = [
     distractorsEng: ['Emperor Ashoka', 'Gautamiputra Satakarni', 'Samudragupta']
   },
   {
-    keywords: ['ପ୍ରୟାଗ ପ୍ରଶସ୍ତି', 'prayag prashasti', 'ହରିଷେଣ', 'ଆହ୍ଲାବାଦ', 'harisena', 'samudragupta', 'ସମୁଦ୍ରଗୁପ୍ତ'],
+    keywords: ['ପ୍ରୟାଗ ପ୍ରଶସ୍ତି', 'prayag prashasti', 'ଆଲାହାବାଦ ପ୍ରଶସ୍ତି', 'ଆଲାହାବାଦ', 'allahabad prashasti', 'allahabad pillar', 'ହରିଷେଣ', 'ଆହ୍ଲାବାଦ', 'harisena', 'samudragupta', 'ସମୁଦ୍ରଗୁପ୍ତ'],
     category: 'person',
     answerOdia: 'ହରିଷେଣ (Harisena)',
     answerEng: 'Harisena',
-    reverseQuestionOdia: 'ସମୁଦ୍ରଗୁପ୍ତଙ୍କ ବିଜୟଗାଥା ବର୍ଣ୍ଣିତ \'ପ୍ରୟାଗ ପ୍ରଶସ୍ତି\' କିଏ ରଚନା କରିଥିଲେ?',
-    reverseQuestionEng: 'Who composed the Prayag Prashasti detailing the conquests of Samudragupta?',
-    explanationOdia: 'ଗୁପ୍ତ ସମ୍ରାଟ ସମୁଦ୍ରଗୁପ୍ତଙ୍କ ଦରବାରୀ କବି ତଥା ମହାଦଣ୍ଡନାୟକ ହରିଷେଣଙ୍କ ଦ୍ୱାରା ସଂସ୍କୃତ ଚମ୍ପୁ ଶୈଳୀରେ ପ୍ରୟାଗ ପ୍ରଶସ୍ତି ଲିଖିତ।',
+    reverseQuestionOdia: 'ସମୁଦ୍ରଗୁପ୍ତଙ୍କ ବିଜୟଗାଥା ବର୍ଣ୍ଣିତ \'ଆଲାହାବାଦ / ପ୍ରୟାଗ ପ୍ରଶସ୍ତି\' କିଏ ରଚନା କରିଥିଲେ?',
+    reverseQuestionEng: 'Who composed the Allahabad / Prayag Prashasti detailing the conquests of Samudragupta?',
+    explanationOdia: 'ଗୁପ୍ତ ସମ୍ରାଟ ସମୁଦ୍ରଗୁପ୍ତଙ୍କ ଦରବାରୀ କବି ତଥା ମହାଦଣ୍ଡନାୟକ ହରିଷେଣଙ୍କ ଦ୍ୱାରା ସଂସ୍କୃତ ଚମ୍ପୁ ଶୈଳୀରେ ଆଲାହାବାଦ (ପ୍ରୟାଗ) ପ୍ରଶସ୍ତି ଲିଖିତ।',
     explanationEng: 'Court poet Harisena composed the Prayag Prashasti (Allahabad Pillar) celebrating the military triumphs of Samudragupta.',
     distractorsOdia: ['ରବିକୀର୍ତ୍ତି (Ravikirti)', 'ବାଣଭଟ୍ଟ (Banabhatta)', 'କାଳିଦାସ (Kalidasa)'],
     distractorsEng: ['Ravikirti', 'Banabhatta', 'Kalidasa']
@@ -1220,7 +1231,7 @@ export function classifyQuestionConcept(questionText: string, answerText?: strin
   // 5. Person Sub-Types BEFORE site/inscription checks (e.g., "Who deciphered Hathigumpha?" asks WHO!)
   const asksDeciphererOrArchaeologist =
     /(?:ପାଠୋଦ୍ଧାର|ଆବିଷ୍କାର|ଖନନ|decipher|discover|excavat)/i.test(qLower) &&
-    /(?:କିଏ|ବ୍ୟକ୍ତି|କାହା|ପ୍ରତ୍ନତତ୍ତ୍ୱବିତ୍|who|person|archaeologist|scholar|________)/i.test(qLower);
+    /(?:କିଏ|ବ୍ୟକ୍ତି|କାହା|ପ୍ରତ୍ନତତ୍ତ୍ୱବିତ୍|who|person|archaeologist|scholar|__+)/i.test(qLower);
   if (asksDeciphererOrArchaeologist) return 'decipherer';
 
   if (/\b(?:james prinsep|alexander cunningham|john marshall|dayaram sahni|r\.?\s*d\.?\s*banerji|s\.?\s*r\.?\s*rao|mortimer wheeler)\b|ଜେମ୍ସ\s*ପ୍ରିନ୍ସେପ୍|କନିଂହାମ|ଦୟାରାମ\s*ସାହାନୀ|ରାଖାଲଦାସ/i.test(ansLower)) {
@@ -1229,12 +1240,12 @@ export function classifyQuestionConcept(questionText: string, answerText?: strin
 
   const asksAuthor =
     /(?:ରଚୟିତା|ଲେଖକ|ରଚନା|ଲେଖିଥିଲେ|କବି|author|wrote|composed|written by)/i.test(qLower) &&
-    /(?:କିଏ|କାହା|who|whom|poet|author|________)/i.test(qLower);
+    /(?:କିଏ|କାହା|who|whom|poet|author|__+)/i.test(qLower);
   if (asksAuthor) return 'author';
 
   const asksTraveller =
     /(?:ପରିବ୍ରାଜକ|ଭ୍ରମଣ|ଯାତ୍ରୀ|traveller|traveler|pilgrim|visited india)/i.test(qLower) &&
-    /(?:କିଏ|କେଉଁ|who|which|________)/i.test(qLower);
+    /(?:କିଏ|କେଉଁ|who|which|__+)/i.test(qLower);
   if (asksTraveller) return 'traveller';
 
   const asksPerson =
@@ -1357,7 +1368,37 @@ function analyzeFactualSentence(rawText: string, isEng: boolean): FactualSentenc
     return null;
   }
 
-  // English Pattern A: "<Subject> <is|was|are|were> <Predicate>" e.g. "Delhi is the capital of India"
+  // English Pattern A (Specific Passive): "<Subject> <was|were|is> <verb> <by|in|at> <Agent/Target>" e.g. "Allahabad Prashasti was composed by Harisena."
+  const passiveMatch = clean.match(
+    /^(.+?)\s+(was|were|is)\s+(composed|written|authored|founded|built|discovered|deciphered|fought|started|established)\s+(by|in|at)\s+(.+)$/i
+  );
+  if (passiveMatch) {
+    const subj = passiveMatch[1].trim();
+    const aux = passiveMatch[2].trim();
+    const verb = passiveMatch[3].trim();
+    const prep = passiveMatch[4].trim();
+    const target = passiveMatch[5].trim();
+    const prepLower = prep.toLowerCase();
+    const isPersonAgent = prepLower === 'by';
+    const qWord = isPersonAgent ? 'Who' : /^\d{3,4}/.test(target) ? 'In which year' : 'Where';
+    return {
+      subject: subj,
+      predicate: `${aux} ${verb} ${prep} ${target}`,
+      verb: `${aux} ${verb}`,
+      interrogativeQuestion:
+        isPersonAgent
+          ? `Who ${verb} ${subj}?`
+          : `${qWord} ${aux} ${subj} ${verb}?`,
+      blankQuestion: `${subj} ${aux} ${verb} ${prep} ________.`,
+      trueStatement: `${clean}.`,
+      falseStatement: `${subj} ${aux} not ${verb} ${prep} ${target}.`,
+      answer: target,
+      explanation: `${clean}.`,
+      category: isPersonAgent ? 'person' : /^\d{3,4}/.test(target) ? 'year' : 'place'
+    };
+  }
+
+  // English Pattern B: "<Subject> <is|was|are|were> <Predicate>" e.g. "Delhi is the capital of India"
   const isWasMatch = clean.match(/^(.+?)\s+(is|was|are|were)\s+(.+)$/i);
   if (isWasMatch) {
     const subj = isWasMatch[1].trim();
@@ -1420,7 +1461,7 @@ function analyzeFactualSentence(rawText: string, isEng: boolean): FactualSentenc
     };
   }
 
-  // English Pattern B: "<Subject> <founded|wrote|authored|composed|discovered|fought|built|established> <Object>"
+  // English Pattern C: "<Subject> <founded|wrote|authored|composed|discovered|fought|built|established> <Object>"
   const actionMatch = clean.match(/^(.+?)\s+(founded|wrote|authored|composed|discovered|fought|built|established|introduced|started)\s+(.+)$/i);
   if (actionMatch) {
     const subj = actionMatch[1].trim();
@@ -1440,31 +1481,114 @@ function analyzeFactualSentence(rawText: string, isEng: boolean): FactualSentenc
     };
   }
 
-  // Odia declarative fact: "<Subject/Context> ... <Verb>" e.g. "... କୁହାଯାଏ", "... ରଚନା କରିଥିଲେ", "... ପ୍ରତିଷ୍ଠା କରିଥିଲେ"
-  const odiaActionMatch = clean.match(/^(.+?)\s+(ରଚନା କରିଥିଲେ|ପ୍ରତିଷ୍ଠା କରିଥିଲେ|ଆବିଷ୍କାର କରିଥିଲେ|ଲଢ଼ିଥିଲେ|କୁହାଯାଏ|ଅଟେ|ଥିଲେ)$/);
+  // Odia declarative fact: handles descriptors (ରଚୟିତା, ପ୍ରତିଷ୍ଠାତା, ରାଜଧାନୀ...) and full Odia verbs
+  const odiaActionMatch = clean.match(
+    /^(.+?)\s+(ରଚନା କରିଥିଲେ|ପ୍ରତିଷ୍ଠା କରିଥିଲେ|ଆବିଷ୍କାର କରିଥିଲେ|ଲଢ଼ିଥିଲେ|ପାଠୋଦ୍ଧାର କରିଥିଲେ|ଗ୍ରହଣ କରିଥିଲେ|ନିର୍ମାଣ କରିଥିଲେ|ସ୍ଥାପନ କରିଥିଲେ|ପ୍ରଚାର କରିଥିଲେ|ଆରମ୍ଭ କରିଥିଲେ|ପ୍ରଣୟନ କରିଥିଲେ|ସଂଘଟିତ ହୋଇଥିଲା|ହୋଇଥିଲା|କୁହାଯାଏ|ରଚିତ|ପ୍ରସିଦ୍ଧ|ଅବସ୍ଥିତ|ଅଟନ୍ତି|ଅଟେ|ଥିଲେ)$/
+  );
   if (odiaActionMatch) {
     const body = odiaActionMatch[1].trim();
     const verb = odiaActionMatch[2].trim();
+
+    // Check if body ends with a clear descriptor headword + answer (supports multi-word answers like "ଚନ୍ଦ୍ରଗୁପ୍ତ ମୌର୍ଯ୍ୟ")
+    const descriptorMatch = body.match(
+      /^(.+?\s+(?:ରଚୟିତା|ଲେଖକ|ପ୍ରତିଷ୍ଠାତା|ରାଜଧାନୀ|ସମ୍ରାଟ|ରାଜା|ଶାସକ|ନାମ|ଲିପି|ବର୍ଷ|ସ୍ଥାନ|ଗୁରୁ|ମନ୍ତ୍ରୀ|ପରିବ୍ରାଜକ|ଆବିଷ୍କାରକ))\s+(.+)$/
+    );
+
+    if (descriptorMatch) {
+      const prefix = descriptorMatch[1].trim();
+      const keyAns = descriptorMatch[2].trim();
+      const asksWho = /(?:ରଚୟିତା|ଲେଖକ|ପ୍ରତିଷ୍ଠାତା|ସମ୍ରାଟ|ରାଜା|ଶାସକ|ଗୁରୁ|ମନ୍ତ୍ରୀ|ପରିବ୍ରାଜକ|ଆବିଷ୍କାରକ)$/.test(prefix);
+      return {
+        subject: body,
+        predicate: verb,
+        verb,
+        interrogativeQuestion: isEng ? `Explain: ${clean}` : `${prefix} ${asksWho ? 'କିଏ' : 'କଣ'} ${verb}?`,
+        blankQuestion: `${prefix} ________ ${verb}।`,
+        trueStatement: `${clean}।`,
+        falseStatement: `${clean} ନୁହେଁ।`,
+        answer: keyAns,
+        explanation: `${clean}।`,
+        category: asksWho ? 'person' : prefix.includes('ରାଜଧାନୀ') ? 'city' : prefix.includes('ବର୍ଷ') ? 'year' : 'general'
+      };
+    }
+
     const tokens = body.split(/\s+/);
     if (tokens.length >= 2) {
-      const keyToken = tokens[tokens.length - 1];
+      const lastTok = tokens[tokens.length - 1];
       const prefix = tokens.slice(0, -1).join(' ');
+      // Handle postposition "ରେ" on years/places like "୨୬୧ ଖ୍ରୀଷ୍ଟପୂର୍ବରେ ହୋଇଥିଲା" or "ଭୁବନେଶ୍ୱରରେ ଅବସ୍ଥିତ"
+      const postPosMatch = lastTok.match(/^(.+?)ରେ$/);
+      const cleanAns = postPosMatch ? postPosMatch[1] : lastTok;
+      const blankSlot = postPosMatch ? '________ରେ' : '________';
       return {
         subject: body,
         predicate: verb,
         verb,
         interrogativeQuestion: isEng ? `Explain: ${clean}` : `${prefix} କେଉଁଟି / କିଏ ${verb}?`,
-        blankQuestion: `${prefix} ________ ${verb}।`,
+        blankQuestion: `${prefix} ${blankSlot} ${verb}।`,
         trueStatement: `${clean}।`,
         falseStatement: `${clean} ନୁହେଁ।`,
-        answer: keyToken,
+        answer: cleanAns,
         explanation: `${clean}।`,
-        category: 'general'
+        category: /^\d+|[\u0B66-\u0B6F]+/.test(cleanAns) ? 'year' : 'general'
       };
     }
   }
 
   return null;
+}
+
+/**
+ * Extracts the exact missing answer from sourceText when a Fill in the Blanks question was created from it.
+ * Ensures correctAnswer is NEVER left empty when sourceText actually contains the answer!
+ */
+export function extractBlankAnswerFromSource(blankQuestion: string, sourceText?: string): string {
+  if (!blankQuestion || !sourceText) return '';
+  if (!/_{2,}|\.{3,}/.test(blankQuestion) || /_{2,}|\.{3,}/.test(sourceText)) return '';
+
+  const parts = blankQuestion.split(/_{2,}|\.{3,}/);
+  if (parts.length !== 2) return '';
+
+  const stripNum = (s: string) =>
+    s
+      .replace(/^(?:(?:Q(?:uestion)?\s*[\d୦-୯]{1,3}[\.\:\-\)]?)|(?:[\d୦-୯]{1,3}[\.\)\-])|(?:[-*•]))\s*/i, '')
+      .trim();
+
+  const prefix = stripNum(parts[0]).replace(/^[\s"'`]+/, '').trim();
+  const suffix = parts[1].replace(/[।.?!\s"'`]+$/, '').trim();
+  const cleanSrc = stripNum(sourceText).replace(/[।.?!\s]+$/, '').trim();
+
+  if (!prefix && !suffix) return '';
+
+  const srcLower = cleanSrc.toLowerCase();
+  const preLower = prefix.toLowerCase();
+  const sufLower = suffix.toLowerCase();
+
+  let startIdx = 0;
+  if (preLower.length > 0) {
+    const foundPre = srcLower.indexOf(preLower);
+    if (foundPre !== -1) {
+      startIdx = foundPre + prefix.length;
+    } else {
+      return '';
+    }
+  }
+
+  let endIdx = cleanSrc.length;
+  if (sufLower.length > 0) {
+    const foundSuf = srcLower.indexOf(sufLower, startIdx);
+    if (foundSuf !== -1) {
+      endIdx = foundSuf;
+    } else {
+      return '';
+    }
+  }
+
+  const candidate = cleanSrc.slice(startIdx, endIdx).replace(/^[\s:,\-–—]+|[\s:,\-–—]+$/g, '').trim();
+  if (candidate.length >= 1 && candidate.length <= 80 && !isPlaceholderOrMissingAnswer(candidate)) {
+    return candidate;
+  }
+  return '';
 }
 
 function stripParenNorm(s: string): string {
@@ -1719,9 +1843,12 @@ function interrogativeToBlank(question: string, answer: string, isEng: boolean):
     return `${yearMatch[1]} took place in ________.`;
   }
 
-  // Odia interrogatives: "... କିଏ?" / "... କେଉଁଠାରେ?" / "... କେବେ?" / "... କଣ?"
+  // Odia interrogatives: "... କିଏ?", "... କିଏ ଥିଲେ?", "... କଣ କୁହାଯାଏ?", "... କେଉଁ ..."
   if (/କିଏ\s*[?？]?$/.test(q)) {
     return q.replace(/କିଏ\s*[?？]?$/, '________ ଅଟନ୍ତି।');
+  }
+  if (/କିଏ(?=\s)/.test(q)) {
+    return q.replace(/କିଏ(?=\s)/, '________').replace(/[?？]$/, '।');
   }
   if (/କଣ\s*କୁହାଯାଏ\s*[?？]?$/.test(q)) {
     return q.replace(/କଣ\s*କୁହାଯାଏ\s*[?？]?$/, '________ କୁହାଯାଏ।');
@@ -1849,8 +1976,29 @@ export function convertQuestionFormat(q: Question, opts: ConvertFormatOptions): 
   const sourceBase = (q.sourceText || q.question || '').trim();
   const rawQ = (q.question || '').trim();
 
-  const userHasAnswer = !isPlaceholderOrMissingAnswer(q.correctAnswer);
-  const existingAnswer = userHasAnswer ? q.correctAnswer.trim() : '';
+  // Preserve underlying factual answer across True/False -> Blanks/MCQ/Short round-trips!
+  const isBooleanAns = (s?: string) => {
+    const low = (s || '').trim().toLowerCase();
+    return low === 'true' || low === 'false' || low.includes('ସତ୍ୟ (true)') || low.includes('ମିଥ୍ୟା (false)') || s === 'ସତ୍ୟ' || s === 'ମିଥ୍ୟା';
+  };
+  const restoringFromTf =
+    q.pattern === 'true_false' &&
+    targetPattern !== 'true_false' &&
+    targetPattern !== 'auto' &&
+    Boolean(q.factualAnswer && !isPlaceholderOrMissingAnswer(q.factualAnswer));
+
+  const rawExistingAns = restoringFromTf
+    ? q.factualAnswer!.trim()
+    : !isPlaceholderOrMissingAnswer(q.correctAnswer)
+    ? q.correctAnswer.trim()
+    : !isPlaceholderOrMissingAnswer(q.modelAnswer) && (q.pattern === 'short' || q.pattern === 'long')
+    ? q.modelAnswer!.trim()
+    : '';
+
+  const userHasAnswer =
+    Boolean(rawExistingAns) &&
+    !(q.pattern === 'true_false' && targetPattern !== 'true_false' && targetPattern !== 'auto' && isBooleanAns(rawExistingAns));
+  const existingAnswer = userHasAnswer ? rawExistingAns : '';
 
   // Classify the true conceptual category requested by THIS exact question
   const qConcept = classifyQuestionConcept(rawQ, existingAnswer);
@@ -1859,6 +2007,7 @@ export function convertQuestionFormat(q: Question, opts: ConvertFormatOptions): 
   const matched = findVerifiedKnowledgeMatch(rawQ, existingAnswer, qConcept, userHasAnswer);
 
   const sentenceAnalysis = analyzeFactualSentence(rawQ, isEng) || analyzeFactualSentence(sourceBase, isEng);
+  const blankExtractedFromSource = extractBlankAnswerFromSource(rawQ, sourceBase);
 
   // Detect if input is only an answer term/short keyword with no question mark/blank/separate Ans
   const looksLikeQuestionOrPrompt = /^(?:what|who|which|where|when|why|how|explain|discuss|describe|write|define|list|state|unverified|କେଉଁ|କିଏ|କଣ|କାହିଁକି|କେବେ|ବର୍ଣ୍ଣନା)\b/i.test(rawQ);
@@ -1866,6 +2015,7 @@ export function convertQuestionFormat(q: Question, opts: ConvertFormatOptions): 
     !q.needsReview &&
     !userHasAnswer &&
     !sentenceAnalysis &&
+    !blankExtractedFromSource &&
     !looksLikeQuestionOrPrompt &&
     !rawQ.includes('?') &&
     !rawQ.includes('？') &&
@@ -1888,10 +2038,19 @@ export function convertQuestionFormat(q: Question, opts: ConvertFormatOptions): 
   let expText = hasRealUserExp ? q.explanationCorrect.trim() : '';
   let needsReview = Boolean(q.needsReview);
   let reviewReason = q.reviewReason || '';
+  let resolvedFromSourceOrKnowledge = false;
 
   if (sentenceAnalysis) {
-    if (!ansText) ansText = sentenceAnalysis.answer;
+    if (!ansText) {
+      ansText = sentenceAnalysis.answer;
+      resolvedFromSourceOrKnowledge = true;
+    }
     if (!expText) expText = sentenceAnalysis.explanation;
+  } else if (blankExtractedFromSource) {
+    if (!ansText) {
+      ansText = blankExtractedFromSource;
+      resolvedFromSourceOrKnowledge = true;
+    }
   } else if (looksLikeOnlyAnswerTerm) {
     ansText = rawQ;
     const onlyTermConcept = classifyQuestionConcept('', rawQ);
@@ -1901,6 +2060,7 @@ export function convertQuestionFormat(q: Question, opts: ConvertFormatOptions): 
         ? reverseMatch.reverseQuestionEng || `Identify the historical significance of ${rawQ}?`
         : reverseMatch.reverseQuestionOdia || `${rawQ} କେଉଁ ଐତିହାସିକ ଘଟଣା କିମ୍ବା ବିଷୟ ସହିତ ସମ୍ପର୍କିତ?`;
       if (!expText) expText = isEng ? reverseMatch.explanationEng : reverseMatch.explanationOdia;
+      resolvedFromSourceOrKnowledge = true;
     } else {
       workingQuestion = isEng
         ? `Write the historical question/context for the answer "${ansText}"`
@@ -1913,7 +2073,19 @@ export function convertQuestionFormat(q: Question, opts: ConvertFormatOptions): 
   } else if (!ansText && matched) {
     ansText = isEng ? matched.answerEng : matched.answerOdia;
     if (!expText) expText = isEng ? matched.explanationEng : matched.explanationOdia;
+    resolvedFromSourceOrKnowledge = true;
   }
+
+  // When an unflagged blank/question recovered a valid verified answer, clear stale missing-answer review flag
+  if (ansText && (userHasAnswer || resolvedFromSourceOrKnowledge)) {
+    needsReview = false;
+    reviewReason = '';
+  }
+
+  // Preserve original non-boolean entity answer for round-trip T/F conversions
+  const preservedFactualAnswer =
+    (q.factualAnswer && !isBooleanAns(q.factualAnswer) ? q.factualAnswer : '') ||
+    (ansText && !isBooleanAns(ansText) ? ansText : '');
 
   // Strictly match explanation to THIS question and THIS answer (NEVER attach an unrelated entry's explanation!)
   if (!expText && ansText) {
@@ -1995,6 +2167,7 @@ export function convertQuestionFormat(q: Question, opts: ConvertFormatOptions): 
       marks: resolvedMarks,
       options: opts,
       correctAnswer: ansText,
+      factualAnswer: preservedFactualAnswer || undefined,
       explanationCorrect: expText,
       explanationIncorrect: incorrectExp,
       needsReview,
@@ -2008,17 +2181,34 @@ export function convertQuestionFormat(q: Question, opts: ConvertFormatOptions): 
       ? sentenceAnalysis.blankQuestion
       : interrogativeToBlank(workingQuestion, ansText, isEng);
 
+    // Guarantee blank answer recovery from sourceBase if ansText was somehow still empty
+    let finalBlankAns = ansText || extractBlankAnswerFromSource(blankQuestion, sourceBase);
+    let finalBlankReview = needsReview;
+    let finalBlankReason = reviewReason;
+    if (finalBlankAns && !ansText) {
+      finalBlankReview = false;
+      finalBlankReason = '';
+    } else if (!finalBlankAns) {
+      finalBlankReview = true;
+      finalBlankReason =
+        finalBlankReason ||
+        (isEng
+          ? 'Fill-in-the-blanks question has no verified Correct Answer — teacher review required.'
+          : 'ଶୂନ୍ୟସ୍ଥାନ ପ୍ରଶ୍ନର ସଠିକ୍ ଉତ୍ତର ମିଳିଲା ନାହିଁ — ଶିକ୍ଷକ ସମୀକ୍ଷା ଆବଶ୍ୟକ।');
+    }
+
     return {
       ...q,
       question: blankQuestion,
       pattern: 'blanks',
       marks: resolvedMarks,
       options: undefined,
-      correctAnswer: ansText,
+      correctAnswer: finalBlankAns,
+      factualAnswer: finalBlankAns || preservedFactualAnswer || undefined,
       explanationCorrect: expText,
       explanationIncorrect: undefined,
-      needsReview,
-      reviewReason: needsReview ? reviewReason : undefined,
+      needsReview: finalBlankReview,
+      reviewReason: finalBlankReview ? finalBlankReason : undefined,
       sourceText: sourceBase
     };
   }
@@ -2056,6 +2246,7 @@ export function convertQuestionFormat(q: Question, opts: ConvertFormatOptions): 
       marks: resolvedMarks,
       options: tfOpts,
       correctAnswer: tfAnswer,
+      factualAnswer: preservedFactualAnswer || undefined,
       explanationCorrect: expText,
       explanationIncorrect: undefined,
       needsReview,
@@ -2075,6 +2266,7 @@ export function convertQuestionFormat(q: Question, opts: ConvertFormatOptions): 
       marks: resolvedMarks,
       options: undefined,
       correctAnswer: built.answerOut,
+      factualAnswer: preservedFactualAnswer || undefined,
       modelAnswer: built.modelAnswer,
       markingRubric: built.markingRubric,
       keywords: built.keywords,
@@ -2095,6 +2287,7 @@ export function convertQuestionFormat(q: Question, opts: ConvertFormatOptions): 
     marks: resolvedMarks,
     options: undefined,
     correctAnswer: ansText,
+    factualAnswer: preservedFactualAnswer || undefined,
     explanationCorrect: expText,
     explanationIncorrect: undefined,
     needsReview,
@@ -2162,16 +2355,16 @@ STRICT RULES:
    - "blanks": Put "________" in "question" representing the exact "correctAnswer".
    - "true_false": Provide a clear declarative statement in "question", options ["True","False"] or ["ସତ୍ୟ (True)","ମିଥ୍ୟା (False)"], and exact "correctAnswer". Never mark a false statement as True.
    - "short" / "long": Provide well-structured "modelAnswer" matching ${targetMarks} marks and concise "correctAnswer".
-6. CRITICAL HONESTY RULE: NEVER insert placeholder answers like "ଐତିହାସିକ ଉତ୍ତର" or "Historical Answer", and NEVER invent unsupported historical facts. If an answer or context is ambiguous/unsupported, set "needsReview": true, explain why in "reviewReason", and leave unverified parts blank.
-7. Output ONLY a valid JSON array (no markdown fences) with schema:
+6. CRITICAL HONESTY & MANDATORY ANSWER RULE: EVERY generated question MUST include a non-empty, verified "correctAnswer" supported by the input or established curriculum facts. For Fill in the Blanks, put the exact missing word/phrase in "correctAnswer" (NEVER leave "correctAnswer" empty). NEVER insert placeholder answers like "ଐତିହାସିକ ଉତ୍ତର" or "Historical Answer", and NEVER invent unsupported historical facts. If an answer truly cannot be determined from the supplied text or established facts, set "needsReview": true, explain why in "reviewReason", and leave "correctAnswer" empty.
+7. Output ONLY a valid JSON array (no markdown fences) containing ALL required fields for EVERY item:
 [
   {
     "question": "string",
-    "pattern": "mcq|blanks|true_false|short|long|one_word",
+    "questionType": "mcq|blanks|true_false|short|long|one_word",
     "marks": ${targetMarks},
     "options": ["opt1", "opt2", "opt3", "opt4"],
     "correctAnswer": "string",
-    "explanationCorrect": "string",
+    "explanation": "string",
     "modelAnswer": "string",
     "needsReview": false,
     "reviewReason": "",
@@ -2182,7 +2375,12 @@ STRICT RULES:
 
 export function parseAiStructuredResponse(
   rawResponse: string,
-  meta: Partial<Question> & { targetPattern?: 'auto' | QuestionPattern; targetMarks?: number; targetLanguage?: 'bilingual' | 'odia' | 'english' }
+  meta: Partial<Question> & {
+    targetPattern?: 'auto' | QuestionPattern;
+    targetMarks?: number;
+    targetLanguage?: 'bilingual' | 'odia' | 'english';
+    sourceRawText?: string;
+  }
 ): Question[] {
   const cleaned = (rawResponse || '')
     .trim()
@@ -2202,23 +2400,59 @@ export function parseAiStructuredResponse(
         const mapped: Question[] = parsed
           .filter((item: any) => item && (item.question || item.statement))
           .map((item: any) => {
-            const rawPattern = (item.pattern || meta.targetPattern || 'mcq') as QuestionPattern;
+            const rawPattern = String(item.questionType || item.pattern || meta.targetPattern || 'mcq').trim().toLowerCase() as QuestionPattern;
             const validPattern: QuestionPattern = ['mcq', 'blanks', 'true_false', 'one_word', 'short', 'long'].includes(rawPattern)
               ? rawPattern
               : 'short';
-            const ans = isPlaceholderOrMissingAnswer(item.correctAnswer) ? '' : String(item.correctAnswer || '').trim();
+            const qText = String(item.question || item.statement || '').trim();
             const opts = Array.isArray(item.options) && item.options.length > 0 ? item.options.map((o: any) => String(o).trim()).filter(Boolean) : undefined;
+
+            // Accept correctAnswer from standard or alternate AI JSON keys
+            const rawAnsCandidate =
+              item.correctAnswer ?? item.correct_answer ?? item.answer ?? item.correctOption ?? item.ans ?? '';
+            let ans = isPlaceholderOrMissingAnswer(String(rawAnsCandidate)) ? '' : String(rawAnsCandidate).replace(/[.।]+$/, '').trim();
+
+            // Resolve MCQ option letter (e.g. "B" or "(B)" or "B. Harisena") against options[]
+            if (ans && opts && opts.length > 0) {
+              const letterMatch = ans.match(/^\(?([A-Da-dକ-ଘ1-4])\)?(?:[\.\)\-\:]\s*(.*))?$/);
+              if (letterMatch) {
+                const ch = letterMatch[1].toUpperCase();
+                const idx = ch === 'A' || ch === '1' || ch === 'କ' ? 0 : ch === 'B' || ch === '2' || ch === 'ଖ' ? 1 : ch === 'C' || ch === '3' || ch === 'ଗ' ? 2 : 3;
+                if (idx >= 0 && idx < opts.length) ans = opts[idx];
+              }
+            }
+
+            const srcText = item.sourceText
+              ? String(item.sourceText).trim()
+              : (meta.sourceRawText || qText).trim();
+
+            // Recover Fill-in-Blanks missing answer from sourceText or raw pasted text before giving up!
+            if (!ans && validPattern === 'blanks') {
+              ans = extractBlankAnswerFromSource(qText, srcText) || extractBlankAnswerFromSource(qText, meta.sourceRawText);
+            }
+
+            // For short/long, fall back to modelAnswer if AI put answer only in modelAnswer
+            const modelAnsStr = item.modelAnswer ? String(item.modelAnswer).trim() : undefined;
+            if (!ans && (validPattern === 'short' || validPattern === 'long') && modelAnsStr && !isPlaceholderOrMissingAnswer(modelAnsStr)) {
+              ans = modelAnsStr;
+            }
+
+            const missingAns = !ans;
             return {
-              question: String(item.question || item.statement || '').trim(),
+              question: qText,
               pattern: validPattern,
               marks: Number(item.marks) || meta.targetMarks || 1,
               options: opts,
               correctAnswer: ans,
               explanationCorrect: String(item.explanationCorrect || item.explanation || '').trim(),
-              modelAnswer: item.modelAnswer ? String(item.modelAnswer).trim() : undefined,
-              needsReview: Boolean(item.needsReview) || !ans,
-              reviewReason: item.reviewReason ? String(item.reviewReason).trim() : (!ans ? 'Teacher review recommended to verify answer.' : undefined),
-              sourceText: item.sourceText ? String(item.sourceText).trim() : String(item.question || '').trim(),
+              modelAnswer: modelAnsStr,
+              needsReview: Boolean(item.needsReview) || missingAns,
+              reviewReason: item.reviewReason
+                ? String(item.reviewReason).trim()
+                : missingAns
+                ? 'Correct answer is missing or unsupported — teacher review required.'
+                : undefined,
+              sourceText: srcText,
               subject: meta.subject || 'History of Odisha',
               department: meta.department || 'History',
               semester: meta.semester || '4th Semester',
