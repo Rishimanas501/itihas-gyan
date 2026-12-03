@@ -1029,14 +1029,14 @@ export const ANCIENT_HISTORY_KNOWLEDGE: HistoryKnowledgeEntry[] = [
     distractorsEng: ['Emperor Ashoka', 'Gautamiputra Satakarni', 'Samudragupta']
   },
   {
-    keywords: ['ପ୍ରୟାଗ ପ୍ରଶସ୍ତି', 'prayag prashasti', 'ଆଲାହାବାଦ ପ୍ରଶସ୍ତି', 'ଆଲାହାବାଦ', 'allahabad prashasti', 'allahabad pillar', 'ହରିଷେଣ', 'ଆହ୍ଲାବାଦ', 'harisena', 'samudragupta', 'ସମୁଦ୍ରଗୁପ୍ତ'],
+    keywords: ['ପ୍ରୟାଗ ପ୍ରଶସ୍ତି', 'prayag prashasti', 'ଆଲ୍ଲାହାବାଦ ପ୍ରଶସ୍ତି', 'ଆଲ୍ଲାହାବାଦ', 'ଆଲାହାବାଦ ପ୍ରଶସ୍ତି', 'ଆଲାହାବାଦ', 'ଆହ୍ଲାବାଦ', 'allahabad prashasti', 'allahabad pillar', 'ହରିଷେଣ', 'harisena', 'samudragupta', 'ସମୁଦ୍ରଗୁପ୍ତ'],
     category: 'person',
     answerOdia: 'ହରିଷେଣ (Harisena)',
     answerEng: 'Harisena',
-    reverseQuestionOdia: 'ସମୁଦ୍ରଗୁପ୍ତଙ୍କ ବିଜୟଗାଥା ବର୍ଣ୍ଣିତ \'ଆଲାହାବାଦ / ପ୍ରୟାଗ ପ୍ରଶସ୍ତି\' କିଏ ରଚନା କରିଥିଲେ?',
+    reverseQuestionOdia: 'ସମୁଦ୍ରଗୁପ୍ତଙ୍କ ବିଜୟଗାଥା ବର୍ଣ୍ଣିତ \'ଆଲ୍ଲାହାବାଦ / ପ୍ରୟାଗ ପ୍ରଶସ୍ତି\' କିଏ ରଚନା କରିଥିଲେ?',
     reverseQuestionEng: 'Who composed the Allahabad / Prayag Prashasti detailing the conquests of Samudragupta?',
-    explanationOdia: 'ଗୁପ୍ତ ସମ୍ରାଟ ସମୁଦ୍ରଗୁପ୍ତଙ୍କ ଦରବାରୀ କବି ତଥା ମହାଦଣ୍ଡନାୟକ ହରିଷେଣଙ୍କ ଦ୍ୱାରା ସଂସ୍କୃତ ଚମ୍ପୁ ଶୈଳୀରେ ଆଲାହାବାଦ (ପ୍ରୟାଗ) ପ୍ରଶସ୍ତି ଲିଖିତ।',
-    explanationEng: 'Court poet Harisena composed the Prayag Prashasti (Allahabad Pillar) celebrating the military triumphs of Samudragupta.',
+    explanationOdia: 'ଗୁପ୍ତ ସମ୍ରାଟ ସମୁଦ୍ରଗୁପ୍ତଙ୍କ ଦରବାରୀ କବି ତଥା ମହାଦଣ୍ଡନାୟକ ହରିଷେଣଙ୍କ ଦ୍ୱାରା ସଂସ୍କୃତ ଚମ୍ପୁ ଶୈଳୀରେ ଆଲ୍ଲାହାବାଦ (ପ୍ରୟାଗ) ପ୍ରଶସ୍ତି ଲିଖିତ।',
+    explanationEng: 'Court poet Harisena composed the Allahabad (Prayag) Prashasti celebrating the military triumphs of Samudragupta.',
     distractorsOdia: ['ରବିକୀର୍ତ୍ତି (Ravikirti)', 'ବାଣଭଟ୍ଟ (Banabhatta)', 'କାଳିଦାସ (Kalidasa)'],
     distractorsEng: ['Ravikirti', 'Banabhatta', 'Kalidasa']
   },
@@ -1162,7 +1162,7 @@ export const ANCIENT_HISTORY_KNOWLEDGE: HistoryKnowledgeEntry[] = [
   },
   {
     keywords: ['ହରପ୍ପା', 'harappa', 'ଦୟାରାମ ସାହାନୀ', 'dayaram sahni', '୧୯୨୧'],
-    category: 'place',
+    category: 'person',
     answerOdia: 'ଦୟାରାମ ସାହାନୀ (Dayaram Sahni)',
     answerEng: 'Dayaram Sahni (1921)',
     reverseQuestionOdia: '୧୯୨୧ ମସିହାରେ ସିନ୍ଧୁ ସଭ୍ୟତାର ପ୍ରଥମ ନଗରୀ \'ହରପ୍ପା\' କିଏ ଆବିଷ୍କାର କରିଥିଲେ?',
@@ -1171,6 +1171,78 @@ export const ANCIENT_HISTORY_KNOWLEDGE: HistoryKnowledgeEntry[] = [
     explanationEng: 'Archaeologist Dayaram Sahni excavated Harappa on the banks of the Ravi River in 1921 CE.',
     distractorsOdia: ['ରାଖାଲଦାସ ବାନାର୍ଜୀ (R.D. Banerji)', 'ଏସ୍.ଆର୍. ରାଓ (S.R. Rao)', 'ଜନ୍ ମାର୍ଶାଲ (John Marshall)'],
     distractorsEng: ['R.D. Banerji', 'S.R. Rao', 'John Marshall']
+  },
+  {
+    keywords: ['ମୋହେଞ୍ଜୋଦାରୋ', 'mohenjo-daro', 'mohenjodaro', 'ରାଖାଲଦାସ ବାନାର୍ଜୀ', 'r.d. banerji', '୧୯୨୨'],
+    category: 'person',
+    answerOdia: 'ରାଖାଲଦାସ ବାନାର୍ଜୀ (R.D. Banerji)',
+    answerEng: 'R.D. Banerji',
+    reverseQuestionOdia: '୧୯୨୨ ମସିହାରେ ସିନ୍ଧୁ ସଭ୍ୟତାର \'ମୋହେଞ୍ଜୋଦାରୋ\' ନଗରୀ କିଏ ଆବିଷ୍କାର କରିଥିଲେ?',
+    reverseQuestionEng: 'Who discovered the Indus Valley site of Mohenjo-daro in 1922?',
+    explanationOdia: '୧୯୨୨ ଖ୍ରୀଷ୍ଟାବ୍ଦରେ ପ୍ରତ୍ନତତ୍ତ୍ୱବିତ୍ ରାଖାଲଦାସ ବାନାର୍ଜୀ ସିନ୍ଧୁ ନଦୀ କୂଳରେ ମୋହେଞ୍ଜୋଦାରୋ ଆବିଷ୍କାର କରିଥିଲେ।',
+    explanationEng: 'R.D. Banerji discovered Mohenjo-daro on the banks of the Indus River in 1922 CE.',
+    distractorsOdia: ['ଦୟାରାମ ସାହାନୀ (Dayaram Sahni)', 'ଏସ୍.ଆର୍. ରାଓ (S.R. Rao)', 'ଆଲେକଜାଣ୍ଡାର କନିଂହାମ (Alexander Cunningham)'],
+    distractorsEng: ['Dayaram Sahni', 'S.R. Rao', 'Alexander Cunningham']
+  },
+  {
+    keywords: ['ଭାରତୀୟ ପ୍ରତ୍ନତତ୍ତ୍ୱର ଜନକ', 'ପ୍ରତ୍ନତତ୍ତ୍ୱର ଜନକ', 'father of indian archaeology', 'କନିଂହାମ', 'cunningham'],
+    category: 'person',
+    answerOdia: 'ଆଲେକଜାଣ୍ଡାର କନିଂହାମ (Alexander Cunningham)',
+    answerEng: 'Alexander Cunningham',
+    reverseQuestionOdia: 'ଭାରତୀୟ ପ୍ରତ୍ନତତ୍ତ୍ୱର ଜନକ ଭାବେ କିଏ ପରିଚିତ?',
+    reverseQuestionEng: 'Who is known as the Father of Indian Archaeology?',
+    explanationOdia: 'ଭାରତୀୟ ପ୍ରତ୍ନତାତ୍ତ୍ୱିକ ସର୍ବେକ୍ଷଣ (ASI)ର ପ୍ରଥମ ମହାନିର୍ଦ୍ଦେଶକ ଆଲେକଜାଣ୍ଡାର କନିଂହାମଙ୍କୁ \'ଭାରତୀୟ ପ୍ରତ୍ନତତ୍ତ୍ୱର ଜନକ\' କୁହାଯାଏ।',
+    explanationEng: 'Alexander Cunningham, the first Director-General of the Archaeological Survey of India, is regarded as the Father of Indian Archaeology.',
+    distractorsOdia: ['ଜନ୍ ମାର୍ଶାଲ (John Marshall)', 'ଜେମ୍ସ ପ୍ରିନ୍ସେପ୍ (James Prinsep)', 'ମର୍ଟିମର ହ୍ୱିଲର (Mortimer Wheeler)'],
+    distractorsEng: ['John Marshall', 'James Prinsep', 'Mortimer Wheeler']
+  },
+  {
+    keywords: ['ସର୍ବପ୍ରାଚୀନ ବେଦ', 'ସର୍ବପ୍ରାଚୀନ ଧାର୍ମିକ', 'ଋଗ୍ବେଦ', 'rigveda', 'oldest veda', 'earliest veda'],
+    category: 'source',
+    answerOdia: 'ଋଗ୍‌ବେଦ (Rigveda)',
+    answerEng: 'Rigveda',
+    reverseQuestionOdia: 'ଭାରତୀୟ ସାହିତ୍ୟ ତଥା ବିଶ୍ୱର ସର୍ବପ୍ରାଚୀନ ବେଦ କେଉଁଟି?',
+    reverseQuestionEng: 'Which is the oldest Veda and earliest religious text of India?',
+    explanationOdia: 'ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁରାତନ ବୈଦିକ ଗ୍ରନ୍ଥ, ଯେଉଁଥିରେ ୧୦୨୮ ଟି ସୂକ୍ତ ଓ ୧୦ ଟି ମଣ୍ଡଳ ରହିଛି।',
+    explanationEng: 'The Rigveda is the oldest Vedic text, containing 1028 hymns across 10 mandalas describing early Vedic society.',
+    distractorsOdia: ['ସାମବେଦ (Samaveda)', 'ଯଜୁର୍ବେଦ (Yajurveda)', 'ଅଥର୍ବବେଦ (Atharvaveda)'],
+    distractorsEng: ['Samaveda', 'Yajurveda', 'Atharvaveda']
+  },
+  {
+    keywords: ['ଅଲବେରୁନୀ', 'al-biruni', 'albiruni', 'ତହକିକ-ଇ-ହିନ୍ଦ', 'କିତାବ-ଉଲ-ହିନ୍ଦ', 'kitab-ul-hind', 'tahqiq-i-hind'],
+    category: 'person',
+    answerOdia: 'ଅଲବେରୁନୀ (Al-Biruni)',
+    answerEng: 'Al-Biruni',
+    reverseQuestionOdia: 'ପ୍ରସିଦ୍ଧ ଗ୍ରନ୍ଥ \'କିତାବ-ଉଲ-ହିନ୍ଦ\' (ତହକିକ-ଇ-ହିନ୍ଦ)ର ରଚୟିତା କିଏ?',
+    reverseQuestionEng: 'Who authored Kitab-ul-Hind (Tahqiq-i-Hind)?',
+    explanationOdia: 'ଏକାଦଶ ଶତାବ୍ଦୀର ବିଦ୍ୱାନ ଅଲବେରୁନୀ ଭାରତୀୟ ସମାଜ, ବିଜ୍ଞାନ ଓ ସଂସ୍କୃତି ଉପରେ \'କିତାବ-ଉଲ-ହିନ୍ଦ\' (ତହକିକ-ଇ-ହିନ୍ଦ) ରଚନା କରିଥିଲେ।',
+    explanationEng: 'Al-Biruni authored Kitab-ul-Hind (Tahqiq-i-Hind) in Arabic, providing an analytical account of 11th-century Indian society and sciences.',
+    distractorsOdia: ['ଇବନ ବତୁତା (Ibn Battuta)', 'ମେଗାସ୍ଥିନିସ (Megasthenes)', 'ଅମୀର ଖୁସ୍ରୁ (Amir Khusrau)'],
+    distractorsEng: ['Ibn Battuta', 'Megasthenes', 'Amir Khusrau']
+  },
+  {
+    keywords: ['ମୁଦ୍ରାରାକ୍ଷସ', 'mudrarakshasa', 'ବିଶାଖାଦତ୍ତ', 'vishakhadatta'],
+    category: 'person',
+    answerOdia: 'ବିଶାଖାଦତ୍ତ (Vishakhadatta)',
+    answerEng: 'Vishakhadatta',
+    reverseQuestionOdia: 'ମୌର୍ଯ୍ୟ ସାମ୍ରାଜ୍ୟ ପ୍ରତିଷ୍ଠା ସମ୍ପର୍କିତ ନାଟକ \'ମୁଦ୍ରାରାକ୍ଷସ\'ର ରଚୟିତା କିଏ?',
+    reverseQuestionEng: 'Who wrote the Sanskrit play Mudrarakshasa?',
+    explanationOdia: 'ବିଶାଖାଦତ୍ତଙ୍କ ରଚିତ \'ମୁଦ୍ରାରାକ୍ଷସ\' ନାଟକରୁ ଚନ୍ଦ୍ରଗୁପ୍ତ ମୌର୍ଯ୍ୟ ଓ ଚାଣକ୍ୟଙ୍କ ଦ୍ୱାରା ନନ୍ଦ ବଂଶ ଉଚ୍ଛେଦର ବିବରଣୀ ମିଳେ।',
+    explanationEng: 'Vishakhadatta wrote Mudrarakshasa, dramatizing Chandragupta Maurya and Chanakya\'s overthrow of the Nanda dynasty.',
+    distractorsOdia: ['କାଳିଦାସ (Kalidasa)', 'ବାଣଭଟ୍ଟ (Banabhatta)', 'ଶୂଦ୍ରକ (Shudraka)'],
+    distractorsEng: ['Kalidasa', 'Banabhatta', 'Shudraka']
+  },
+  {
+    keywords: ['ଜୁନାଗଡ଼', 'ଗିରନାର', 'junagadh', 'girnar', 'ରୁଦ୍ରଦାମନ', 'rudradaman'],
+    category: 'person',
+    answerOdia: 'ରୁଦ୍ରଦାମନ (Rudradaman I)',
+    answerEng: 'Rudradaman I',
+    reverseQuestionOdia: 'ସଂସ୍କୃତ ଭାଷାରେ ଲିଖିତ ପ୍ରଥମ ଦୀର୍ଘ ଜୁନାଗଡ଼ (ଗିରନାର) ଶିଳାଲେଖ କେଉଁ ଶକ ରାଜାଙ୍କର ଅଟେ?',
+    reverseQuestionEng: 'The Junagadh (Girnar) Rock Inscription in classical Sanskrit was issued by which Shaka ruler?',
+    explanationOdia: 'ଶକ କ୍ଷତ୍ରପ ପ୍ରଥମ ରୁଦ୍ରଦାମନଙ୍କ ଜୁନାଗଡ଼ ଶିଳାଲେଖ (୧୫୦ ଖ୍ରୀଷ୍ଟାବ୍ଦ) ବିଶୁଦ୍ଧ ସଂସ୍କୃତ ଭାଷାରେ ଖୋଦିତ ଭାରତର ପ୍ରଥମ ଦୀର୍ଘ ଶିଳାଲେଖ ଏବଂ ସୁଦର୍ଶନ ହ୍ରଦର ଇତିହାସ ବର୍ଣ୍ଣନା କରେ।',
+    explanationEng: 'Shaka ruler Rudradaman I issued the Junagadh (Girnar) Rock Inscription (c. 150 CE), India\'s earliest major inscription in chaste Sanskrit.',
+    distractorsOdia: ['ଖାରବେଳ (Kharavela)', 'କନିଷ୍କ (Kanishka)', 'ସମୁଦ୍ରଗୁପ୍ତ (Samudragupta)'],
+    distractorsEng: ['Kharavela', 'Kanishka', 'Samudragupta']
   }
 ];
 
@@ -1305,10 +1377,24 @@ function areConceptsCompatible(qConcept: ConceptCategory, entryCat?: HistoryKnow
   return true;
 }
 
+function normalizeOdiaPhonetic(s: string): string {
+  return (s || '')
+    .toLowerCase()
+    .replace(/[\u200c\u200d\uFEFF]/g, '')
+    .replace(/ଲ୍ଲ/g, 'ଲ')
+    .replace(/ହ୍ଲ/g, 'ଲ')
+    .replace(/ତ୍ତ/g, 'ତ')
+    .replace(/ଦ୍ଦ/g, 'ଦ')
+    .replace(/ୀ/g, 'ି')
+    .replace(/ୂ/g, 'ୁ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function answerMatchesEntry(ansText: string, entry: HistoryKnowledgeEntry): boolean {
-  const cleanAns = ansText.toLowerCase().replace(/[\(\)\.\,]/g, ' ').trim();
+  const cleanAns = normalizeOdiaPhonetic(ansText.replace(/[\(\)\.\,।]/g, ' '));
   if (!cleanAns) return false;
-  const targets = [entry.answerEng, entry.answerOdia].join(' ').toLowerCase();
+  const targets = normalizeOdiaPhonetic([entry.answerEng, entry.answerOdia].join(' '));
   if (targets.includes(cleanAns)) return true;
   const tokens = cleanAns.split(/\s+/).filter((t) => t.length >= 4);
   return tokens.length > 0 && tokens.some((tok) => targets.includes(tok));
@@ -1320,7 +1406,8 @@ function findVerifiedKnowledgeMatch(
   qConcept: ConceptCategory,
   userHasAnswer: boolean
 ): HistoryKnowledgeEntry | undefined {
-  const qLower = questionText.toLowerCase();
+  const qNorm = normalizeOdiaPhonetic(questionText);
+  const ansNorm = normalizeOdiaPhonetic(ansText);
   const candidates: { entry: HistoryKnowledgeEntry; score: number }[] = [];
 
   for (const entry of ANCIENT_HISTORY_KNOWLEDGE) {
@@ -1333,10 +1420,10 @@ function findVerifiedKnowledgeMatch(
     let hitCount = 0;
     let bestKwLen = 0;
     for (const kw of entry.keywords) {
-      const kwLow = kw.toLowerCase();
-      if (qLower.includes(kwLow) || (!userHasAnswer && ansText.toLowerCase().includes(kwLow))) {
+      const kwNorm = normalizeOdiaPhonetic(kw);
+      if (qNorm.includes(kwNorm) || (!userHasAnswer && ansNorm.includes(kwNorm))) {
         hitCount++;
-        if (kwLow.length > bestKwLen) bestKwLen = kwLow.length;
+        if (kwNorm.length > bestKwLen) bestKwLen = kwNorm.length;
       }
     }
 
@@ -2597,11 +2684,14 @@ export function validateQuestionItem(
   } else if (exp && ans) {
     const expLow = exp.toLowerCase();
     const ansLow = ans.toLowerCase();
-    // Catch cross-topic study explanation leakage (e.g., Epigraphy explanation attached to James Prinsep or Numismatics to Paleography)
-    for (const studyTok of KNOWN_STUDY_TOKENS) {
-      if (expLow.includes(studyTok) && !ansLow.includes(studyTok) && !qText.toLowerCase().includes(studyTok) && qConcept !== 'study_branch') {
-        errors.push(`Explanation mentions unrelated concept "${studyTok}" not matching "${ans}".`);
-        break;
+    // Catch cross-topic study-branch definition leakage (e.g., Epigraphy definition attached to James Prinsep), while allowing words like "ପ୍ରତ୍ନତତ୍ତ୍ୱବିତ୍" (archaeologist)
+    const expDefinesStudyBranch = /(?:ଅଧ୍ୟୟନକୁ|ଅଧ୍ୟୟନ|study of|science of).*?(?:କୁହାଯାଏ|called|is the study)/i.test(expLow);
+    if (expDefinesStudyBranch && qConcept !== 'study_branch') {
+      for (const studyTok of KNOWN_STUDY_TOKENS) {
+        if (expLow.includes(studyTok) && !ansLow.includes(studyTok) && !qText.toLowerCase().includes(studyTok)) {
+          errors.push(`Explanation defines unrelated study branch "${studyTok}" not matching "${ans}".`);
+          break;
+        }
       }
     }
   }
