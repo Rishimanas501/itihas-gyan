@@ -1,6 +1,7 @@
 export type QuestionPattern = 'mcq' | 'blanks' | 'true_false' | 'one_word' | 'short' | 'long';
 export type QuestionLanguage = 'odia' | 'english' | 'bilingual';
 export type DifficultyLevel = 'easy' | 'medium' | 'hard';
+export type VerificationStatus = 'VERIFIED' | 'SOURCE_SUPPORTED' | 'NEEDS_REVIEW';
 export type CourseType = 'Major' | 'Minor' | 'AEC' | 'SEC' | 'VAC' | 'Multidisciplinary';
 export type CourseCategory = 'Major' | 'Minor' | 'MDC' | 'AEC' | 'SEC' | 'VAC';
 
@@ -101,6 +102,17 @@ export interface Question {
   reviewReason?: string;
   sourceText?: string;
   factualAnswer?: string;
+  sourceQuestionId?: string;
+  sourceAnswerId?: string;
+  originalAnswer?: string;
+  generatedAnswer?: string;
+  verifiedAnswer?: string;
+  suggestedAnswer?: string;
+  correctionReason?: string;
+  evidenceSource?: string;
+  disputedNote?: string;
+  verificationStatus?: VerificationStatus;
+  hasManualEdit?: boolean;
   createdAt: string;
   updatedAt: string;
 }

@@ -52,6 +52,7 @@ import type {
 } from '../types';
 import { 
   parseAndConvertPastedText,
+  classifyPastedInput,
   checkQuestionDuplicate,
   normalizeQuestionForComparison,
   scanDuplicatesInQuestions,
@@ -173,6 +174,7 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
   const [parsedPastedQuestions, setParsedPastedQuestions] = useState<ParsedQuestionItem[]>([]);
   const [smartPasteSkipDuplicates, setSmartPasteSkipDuplicates] = useState(false);
   const [pasteError, setPasteError] = useState<string | null>(null);
+  const [aiFallbackNotice, setAiFallbackNotice] = useState<string | null>(null);
   const [isConvertingWithAi, setIsConvertingWithAi] = useState(false);
 
   // Smart Paste Requirements
@@ -268,6 +270,7 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
             if (initialContext.initialPastedText) {
               setSmartPasteRawText(initialContext.initialPastedText);
               setPasteError(null);
+              setAiFallbackNotice(null);
               setIsSmartPasteModalOpen(true);
               const parsed = parseAndConvertPastedText(initialContext.initialPastedText, {
                 paperId: foundPaper.id,
@@ -515,6 +518,7 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
   const handleOpenSmartPaste = () => {
     setSmartPasteStep('paste');
     setPasteError(null);
+    setAiFallbackNotice(null);
     setIsSmartPasteModalOpen(true);
   };
 
@@ -523,10 +527,14 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
     const itemsWithDupCheck: ParsedQuestionItem[] = parsedList.map((q, idx) => {
       const dup = checkQuestionDuplicate(q.question, questions);
       const val = validation.results[idx];
+      const hasReview = Boolean(q.needsReview || val?.needsReview);
       const mergedReason = val && val.errors.length > 0 ? val.errors.join(' ') : q.reviewReason;
       return {
         ...q,
-        needsReview: q.needsReview || val?.needsReview,
+        verificationStatus: hasReview
+          ? 'NEEDS_REVIEW'
+          : q.verificationStatus || (q.evidenceSource ? 'VERIFIED' : 'SOURCE_SUPPORTED'),
+        needsReview: hasReview,
         reviewReason: mergedReason || undefined,
         isDuplicate: dup.isDuplicate,
         skipThis: dup.isDuplicate, // initially mark duplicate as skipped, teacher can click to keep!
@@ -551,6 +559,7 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
       return;
     }
     setPasteError(null);
+    setAiFallbackNotice('ଅଫଲାଇନ୍ ଐତିହାସିକ ଇଞ୍ଜିନ୍ (Offline Parser & Verifier) ଦ୍ୱାରା ପ୍ରସ୍ତୁତ — ସେଭ୍ ପୂର୍ବରୁ ଯାଞ୍ଚ କରନ୍ତୁ।');
     const parsed = parseAndConvertPastedText(smartPasteRawText, {
       paperId: selectedPaper?.id,
       chapterId: selectedChapter?.id,
@@ -584,6 +593,7 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
 
     setIsConvertingWithAi(true);
     setPasteError(null);
+    setAiFallbackNotice(null);
 
     const baseMeta: Partial<Question> = {
       paperId: selectedPaper.id,
@@ -700,9 +710,11 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
                 if (origHasAns && aiQ.pattern !== 'true_false' && orig.pattern !== 'true_false') {
                   return {
                     ...aiQ,
+                    originalAnswer: orig.originalAnswer || orig.correctAnswer.trim(),
                     correctAnswer: orig.correctAnswer.trim(),
-                    needsReview: false,
-                    reviewReason: undefined
+                    needsReview: Boolean(aiQ.suggestedAnswer),
+                    verificationStatus: aiQ.suggestedAnswer ? 'NEEDS_REVIEW' : (aiQ.verificationStatus || 'SOURCE_SUPPORTED'),
+                    reviewReason: aiQ.suggestedAnswer ? aiQ.reviewReason : undefined
                   };
                 }
                 if (isPlaceholderOrMissingAnswer(aiQ.correctAnswer) && orig) {
@@ -716,8 +728,10 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
                 return aiQ;
               })
             : parsedAi;
+        setAiFallbackNotice(null);
         applyParsedQuestions(syncedAi);
       } else if (parsedAi.length > 0 && directQuestions.length === 0) {
+        setAiFallbackNotice(null);
         applyParsedQuestions(parsedAi);
       } else if (directQuestions.length > 0) {
         const solved = autoSolveAndCompleteHistoryQuestions(
@@ -726,6 +740,7 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
           smartPasteTargetLanguage,
           smartPasteTargetMarks
         );
+        setAiFallbackNotice('Online AI ସକ୍ରିୟ ଉତ୍ତର ଦେଇପାରିଲା ନାହିଁ — Offline Verified History Engine ଦ୍ୱାରା ରୂପାନ୍ତରିତ।');
         applyParsedQuestions(solved);
       } else {
         setPasteError('AI ପ୍ରଶ୍ନ ଚିହ୍ନଟ କରିପାରିଲା ନାହିଁ। ଦୟାକରି ପାଠ୍ୟ ଯାଞ୍ଚ କରି ପୁନର୍ବାର ଚେଷ୍ଟା କରନ୍ତୁ।');
@@ -739,6 +754,7 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
           smartPasteTargetLanguage,
           smartPasteTargetMarks
         );
+        setAiFallbackNotice(`Online AI ଉପଲବ୍ଧ ନଥିବାରୁ Offline Verified History Engine ଦ୍ୱାରା ପ୍ରସ୍ତୁତ (${e.message || 'Offline fallback'})।`);
         applyParsedQuestions(solved);
       } else {
         setPasteError('AI ରୂପାନ୍ତରଣରେ ତ୍ରୁଟି: ' + (e.message || 'ଦୟାକରି ଇଣ୍ଟରନେଟ୍ ବା AI ସେଟିଙ୍ଗ୍ ଯାଞ୍ଚ କରନ୍ତୁ।'));
@@ -822,47 +838,70 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
 
   const handleSaveParsedQuestionsToChapter = async () => {
     if (!selectedPaper || !selectedChapter || parsedPastedQuestions.length === 0) return;
-    
-    // Save only questions that are not skipped by the teacher
-    const questionsToSave = parsedPastedQuestions.filter((q) => !q.skipThis);
 
+    const questionsToSave = parsedPastedQuestions.filter((q) => !q.skipThis);
     if (questionsToSave.length === 0) {
       alert('ସଂରକ୍ଷଣ କରିବା ପାଇଁ ଅତି କମରେ ଗୋଟିଏ ପ୍ରଶ୍ନ "ସଂରକ୍ଷଣ ହେବ (Keep)" ଭାବେ ଚୟନ କରନ୍ତୁ।');
       return;
     }
 
-    // AI Pre-Save Validation Gate: block saving questions with missing answers, broken MCQ options, or concept/explanation mismatches
+    // AI Pre-Save Validation Gate with Module 8 Partial Save support
     const validationReport = validateQuestionsBatch(parsedPastedQuestions, questions);
     const blockingIssues: string[] = [];
+    const validReadyItems: ParsedQuestionItem[] = [];
+    const remainingReviewItems: ParsedQuestionItem[] = [];
+
     const updatedWithValidation = parsedPastedQuestions.map((q, idx) => {
       if (q.skipThis) return q;
       const res = validationReport.results[idx];
-      if (!res.isValid) {
-        blockingIssues.push(`Q${idx + 1}: ${res.errors.join(' ')}`);
-        return {
+      const hasBlockingIssue = !res.isValid || Boolean(q.needsReview) || q.verificationStatus === 'NEEDS_REVIEW';
+      if (hasBlockingIssue) {
+        const reasonText =
+          res.errors.length > 0
+            ? res.errors.join(' ')
+            : q.reviewReason || 'Needs teacher review before saving.';
+        blockingIssues.push(`Q${idx + 1}: ${reasonText}`);
+        const flagged: ParsedQuestionItem = {
           ...q,
+          verificationStatus: 'NEEDS_REVIEW',
           needsReview: true,
-          reviewReason: res.errors.join(' ')
+          reviewReason: reasonText
         };
+        remainingReviewItems.push(flagged);
+        return flagged;
       }
+      validReadyItems.push(q);
       return q;
     });
 
     if (blockingIssues.length > 0) {
-      setParsedPastedQuestions(updatedWithValidation);
-      alert(
-        `⚠️ ସଂରକ୍ଷଣ ପୂର୍ବରୁ ଯାଞ୍ଚ (AI Validation Required):\n\n` +
-          `ନିମ୍ନଲିଖିତ ${blockingIssues.length} ଟି ପ୍ରଶ୍ନରେ ତ୍ରୁଟି କିମ୍ବା "NEEDS REVIEW" ଅଛି — ଦୟାକରି ଠିକ୍ କରନ୍ତୁ କିମ୍ବା "ବାଦ୍ (Skip)" କରନ୍ତୁ:\n\n` +
-          blockingIssues.slice(0, 6).join('\n') +
-          (blockingIssues.length > 6 ? `\n...ଏବଂ ଆଉ ${blockingIssues.length - 6} ଟି ପ୍ରଶ୍ନ।` : '')
+      if (validReadyItems.length === 0) {
+        setParsedPastedQuestions(updatedWithValidation);
+        alert(
+          `⚠️ ସଂରକ୍ଷଣ ପୂର୍ବରୁ ଯାଞ୍ଚ (AI Validation Required):\n\n` +
+            `ନିମ୍ନଲିଖିତ ${blockingIssues.length} ଟି ପ୍ରଶ୍ନରେ ତ୍ରୁଟି କିମ୍ବା "NEEDS REVIEW" ଅଛି — ଦୟାକରି ଠିକ୍ କରନ୍ତୁ କିମ୍ବା "ବାଦ୍ (Skip)" କରନ୍ତୁ:\n\n` +
+            blockingIssues.slice(0, 6).join('\n') +
+            (blockingIssues.length > 6 ? `\n...ଏବଂ ଆଉ ${blockingIssues.length - 6} ଟି ପ୍ରଶ୍ନ।` : '')
+        );
+        return;
+      }
+
+      const saveValidOnly = window.confirm(
+        `⚠️ ${blockingIssues.length} ଟି ପ୍ରଶ୍ନରେ "NEEDS REVIEW" ଅଛି, କିନ୍ତୁ ${validReadyItems.length} ଟି ପ୍ରଶ୍ନ ସମ୍ପୂର୍ଣ୍ଣ ସଠିକ୍ (Validated) ଅଛି।\n\n` +
+          `OK ଦବାଇଲେ କେବଳ ${validReadyItems.length} ଟି ସଠିକ୍ ପ୍ରଶ୍ନ ସଂରକ୍ଷଣ ହେବ ଏବଂ ${blockingIssues.length} ଟି NEEDS REVIEW ପ୍ରଶ୍ନ ଏଠାରେ ଯାଞ୍ଚ ପାଇଁ ଖୋଲା ରହିବ।\n` +
+          `(Cancel କଲେ ଆପଣ ପ୍ରଥମେ ସେଗୁଡ଼ିକୁ ଠିକ୍ କରିପାରିବେ)`
       );
-      return;
+      if (!saveValidOnly) {
+        setParsedPastedQuestions(updatedWithValidation);
+        return;
+      }
     }
 
-    const skippedCount = parsedPastedQuestions.length - questionsToSave.length;
+    const itemsToPersist = blockingIssues.length > 0 ? validReadyItems : questionsToSave;
+    const skippedCount = parsedPastedQuestions.length - itemsToPersist.length - remainingReviewItems.length;
     const now = new Date().toISOString();
     try {
-      for (const q of questionsToSave) {
+      for (const q of itemsToPersist) {
         const { isDuplicate: _d, skipThis: _s, matchedQuestion: _m, hasManualEdit: _h, factualAnswer: _f, ...cleanQuestion } = q;
         await db.questions.add({
           ...cleanQuestion,
@@ -879,10 +918,17 @@ export const QuestionBankScreen: React.FC<QuestionBankScreenProps> = ({
         } as any);
       }
       await loadQuestionsAndTestsForChapter(selectedChapter.id);
-      setIsSmartPasteModalOpen(false);
-      setSmartPasteRawText('');
-      setParsedPastedQuestions([]);
-      showToast(`✅ ସଫଳତାର ସହ ${questionsToSave.length} ଟି ପ୍ରଶ୍ନ "${selectedChapter.nameOdia || selectedChapter.name}" ରେ ସଂରକ୍ଷିତ ହେଲା!${skippedCount > 0 ? ` (${skippedCount} ଟି ବାଦ୍ ଦିଆଗଲା)` : ''}`);
+
+      if (remainingReviewItems.length > 0) {
+        setParsedPastedQuestions(remainingReviewItems);
+        showToast(`✅ ${itemsToPersist.length} ଟି ସଠିକ୍ ପ୍ରଶ୍ନ ସଂରକ୍ଷିତ ହେଲା! ${remainingReviewItems.length} ଟି NEEDS REVIEW ପ୍ରଶ୍ନ ସମୀକ୍ଷା ପାଇଁ ବାକି ଅଛି।`);
+      } else {
+        setIsSmartPasteModalOpen(false);
+        setSmartPasteRawText('');
+        setParsedPastedQuestions([]);
+        setAiFallbackNotice(null);
+        showToast(`✅ ସଫଳତାର ସହ ${itemsToPersist.length} ଟି ପ୍ରଶ୍ନ "${selectedChapter.nameOdia || selectedChapter.name}" ରେ ସଂରକ୍ଷିତ ହେଲା!${skippedCount > 0 ? ` (${skippedCount} ଟି ବାଦ୍ ଦିଆଗଲା)` : ''}`);
+      }
     } catch (e) {
       console.error('Error saving parsed questions:', e);
       alert('ପ୍ରଶ୍ନ ସଂରକ୍ଷଣ କରିବାରେ ତ୍ରୁଟି ଘଟିଲା।');
@@ -3113,6 +3159,14 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                       <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs">
                         {parsedPastedQuestions.length} ଟି ପ୍ରଶ୍ନ ଚିହ୍ନଟ ହୋଇଛି
                       </span>
+                      {smartPasteRawText.trim() && (() => {
+                        const detected = classifyPastedInput(smartPasteRawText);
+                        return (
+                          <span className="px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-900 font-bold text-xs" title={detected.labelOdia}>
+                            📂 Input: {detected.type}
+                          </span>
+                        );
+                      })()}
                       {(() => {
                         const report = validateQuestionsBatch(parsedPastedQuestions, questions);
                         return report.reviewCount > 0 ? (
@@ -3125,9 +3179,6 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                           </span>
                         );
                       })()}
-                      <span className="text-slate-500 text-[11px]">
-                        ଫର୍ମାଟ୍ କିମ୍ବା ମାର୍କ ବଦଳାଇଲେ ପ୍ରଶ୍ନ ସ୍ୱୟଂକ୍ରିୟ ରୂପାନ୍ତରିତ ହେବ
-                      </span>
                     </div>
 
                     <button
@@ -3138,6 +3189,13 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                       <span>⬅️ ପାଠ୍ୟ ପରିବର୍ତ୍ତନ</span>
                     </button>
                   </div>
+
+                  {aiFallbackNotice && (
+                    <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-medium flex items-center gap-2">
+                      <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>{aiFallbackNotice}</span>
+                    </div>
+                  )}
 
                   {/* Dynamic Convert-All Toolbar */}
                   <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex flex-wrap items-center justify-between gap-2">
@@ -3280,14 +3338,30 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                                 <option value={8}>8 Marks</option>
                               </select>
 
-                              {/* Review Required Badge */}
-                              {showReviewBadge && (
+                              {/* Three-State Verification Badge */}
+                              {showReviewBadge ? (
                                 <span
                                   className="px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-900 border border-rose-300 font-bold text-[10px] flex items-center gap-1 shadow-2xs"
                                   title={reviewDisplay || 'Teacher verification needed'}
                                 >
                                   <AlertCircle className="w-3 h-3 text-rose-600" />
                                   <span>NEEDS REVIEW (ସମୀକ୍ଷା ଆବଶ୍ୟକ)</span>
+                                </span>
+                              ) : q.verificationStatus === 'VERIFIED' ? (
+                                <span
+                                  className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold text-[10px] flex items-center gap-1 shadow-2xs"
+                                  title={q.evidenceSource || 'Verified against historical record'}
+                                >
+                                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                  <span>VERIFIED (ପ୍ରାମାଣିକ)</span>
+                                </span>
+                              ) : (
+                                <span
+                                  className="px-2.5 py-0.5 rounded-full bg-sky-100 text-sky-900 border border-sky-300 font-bold text-[10px] flex items-center gap-1 shadow-2xs"
+                                  title="Derived cleanly from teacher input"
+                                >
+                                  <Check className="w-3 h-3 text-sky-600" />
+                                  <span>SOURCE SUPPORTED</span>
                                 </span>
                               )}
 
@@ -3342,8 +3416,94 @@ Exp: ଋଗ୍‌ବେଦ ହେଉଛି ଭାରତର ସର୍ବପୁର
                             </div>
                           )}
 
-                          {/* Review Warning Note */}
-                          {showReviewBadge && reviewDisplay && (
+                          {/* Evidence Source / Disputed Scholarly Note */}
+                          {!showReviewBadge && q.evidenceSource && (
+                            <div className="text-[11px] text-emerald-900 bg-emerald-50/70 px-2.5 py-1.5 rounded-lg border border-emerald-200">
+                              <strong>📚 Historical Evidence:</strong> {q.evidenceSource}
+                              {q.disputedNote && <span className="ml-2 text-amber-800 font-medium">({q.disputedNote})</span>}
+                            </div>
+                          )}
+
+                          {/* Case C Teacher Correction Comparison Banner */}
+                          {q.suggestedAnswer && (
+                            <div className="text-[11px] text-rose-950 bg-rose-50 p-3 rounded-xl border-2 border-rose-300 space-y-2">
+                              <div className="font-bold flex items-center gap-1.5 text-rose-900">
+                                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                                <span>⚠️ HISTORICAL FACT MISMATCH DETECTED (ଉତ୍ତର ଯାଞ୍ଚ କରନ୍ତୁ)</span>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div className="bg-white/80 p-2 rounded-lg border border-rose-200">
+                                  <div className="text-[10px] font-bold text-slate-500">Original Teacher Answer:</div>
+                                  <div className="font-bold text-rose-800">{q.originalAnswer || q.correctAnswer}</div>
+                                </div>
+                                <div className="bg-emerald-50 p-2 rounded-lg border border-emerald-300">
+                                  <div className="text-[10px] font-bold text-emerald-700">Suggested Verified Answer:</div>
+                                  <div className="font-bold text-emerald-900">{q.suggestedAnswer}</div>
+                                </div>
+                              </div>
+                              {(q.correctionReason || q.evidenceSource) && (
+                                <p className="text-[11px] text-slate-700">
+                                  {q.correctionReason} {q.evidenceSource ? `(${q.evidenceSource})` : ''}
+                                </p>
+                              )}
+                              <div className="flex flex-wrap gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextAns = q.suggestedAnswer || q.correctAnswer;
+                                    const accepted = convertQuestionFormat(
+                                      {
+                                        ...q,
+                                        correctAnswer: nextAns,
+                                        suggestedAnswer: undefined,
+                                        correctionReason: undefined,
+                                        needsReview: false,
+                                        reviewReason: undefined,
+                                        hasManualEdit: false
+                                      },
+                                      {
+                                        targetPattern: q.pattern,
+                                        targetMarks: q.marks,
+                                        targetLanguage: smartPasteTargetLanguage,
+                                        allQuestions: parsedPastedQuestions
+                                      }
+                                    );
+                                    handleUpdateParsedQuestion(idx, {
+                                      ...accepted,
+                                      originalAnswer: q.originalAnswer || q.correctAnswer,
+                                      verifiedAnswer: nextAns,
+                                      verificationStatus: 'VERIFIED'
+                                    });
+                                  }}
+                                  className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer"
+                                >
+                                  ✅ Accept Suggestion
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleUpdateParsedQuestion(idx, {
+                                      ...q,
+                                      suggestedAnswer: undefined,
+                                      correctionReason: undefined,
+                                      evidenceSource: undefined,
+                                      verifiedAnswer: undefined,
+                                      needsReview: false,
+                                      reviewReason: undefined,
+                                      hasManualEdit: true,
+                                      verificationStatus: 'SOURCE_SUPPORTED'
+                                    })
+                                  }
+                                  className="px-3 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold text-[11px] cursor-pointer"
+                                >
+                                  ❌ Keep Original
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Review Warning Note (for missing/incomplete issues without Case C card) */}
+                          {showReviewBadge && !q.suggestedAnswer && reviewDisplay && (
                             <div className="text-[11px] text-rose-900 bg-rose-50 p-2.5 rounded-xl border border-rose-200 font-odia leading-relaxed">
                               <strong>⚠️ NEEDS REVIEW (ଯାଞ୍ଚ ଆବଶ୍ୟକ):</strong> {reviewDisplay}
                             </div>

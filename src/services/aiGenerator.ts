@@ -1,4 +1,4 @@
-import type { Question, QuestionPattern, QuestionLanguage } from '../types';
+import type { Question, QuestionPattern, QuestionLanguage, VerificationStatus } from '../types';
 
 export interface GenerateOptions {
   text: string;
@@ -225,6 +225,91 @@ function splitParagraphIntoFactBlocks(text: string): string[] {
     .map((s) => s.trim())
     .filter((s) => s.length > 4);
   return sentences.length > 0 ? sentences : [text.trim()];
+}
+
+export type InputClassificationType =
+  | 'Existing Q&A'
+  | 'Only Questions'
+  | 'Only Answers'
+  | 'Factual Statements'
+  | 'Historical Paragraph'
+  | 'Existing MCQ'
+  | 'Fill in the Blanks'
+  | 'True/False'
+  | 'Mixed Historical Content';
+
+export interface InputClassificationResult {
+  type: InputClassificationType;
+  labelOdia: string;
+  labelEng: string;
+  confidence: 'high' | 'medium';
+}
+
+export function classifyPastedInput(rawText: string): InputClassificationResult {
+  const raw = (rawText || '').trim();
+  if (!raw) {
+    return { type: 'Mixed Historical Content', labelOdia: 'ମିଶ୍ରିତ ଐତିହାସିକ ବିଷୟବସ୍ତୁ', labelEng: 'Mixed Historical Content', confidence: 'medium' };
+  }
+
+  const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+  const hasAnswerKeyHeader = /(?:answer\s*key|answers?\s*:|ଉତ୍ତରମାଳା|ଉତ୍ତର\s*ସୂଚୀ)/i.test(raw);
+  const explicitAnsLines = lines.filter((l) => /^(?:Ans(?:wer)?|ଉତ୍ତର|ସଠିକ୍\s*ଉତ୍ତର)\s*[:\.\-\–\—]/i.test(l)).length;
+  const inlineAnsMatches = (raw.match(/[\(\[]\s*(?:Ans(?:wer)?|ଉତ୍ତର)?\s*[:\.]?\s*[^\)\]]{1,60}[\)\]]/gi) || []).length;
+  const mcqOptionsCount = lines.filter((l) => /^(?:\([A-Da-dକ-ଘ1-4]\)|[A-Da-dକ-ଘ][\.\)\-])\s+/.test(l)).length;
+  const blankCount = (raw.match(/_{2,}|\.{3,}|\[blank\]/gi) || []).length;
+  const tfCount = lines.filter((l) => /(?:true\s*\/\s*false|ସତ୍ୟ\s*\/\s*ମିଥ୍ୟା|\[?\s*(?:true|false|ସତ୍ୟ|ମିଥ୍ୟା)\s*\]?$)/i.test(l)).length;
+  const questionMarkCount = (raw.match(/[\?？]|(?:କିଏ|କେବେ|କେଉଁ|କଣ|କାହିଁକି|କିପରି|who|what|which|when|where|whose|why|how)\b/gi) || []).length;
+
+  const hasQnA = explicitAnsLines > 0 || hasAnswerKeyHeader || inlineAnsMatches > 0;
+  const hasBlanks = blankCount > 0;
+  const hasMcq = mcqOptionsCount >= 3;
+  const hasTf = tfCount > 0 && tfCount >= Math.max(1, Math.floor(lines.length / 4));
+
+  const formatKinds = [hasMcq, hasBlanks, hasTf, hasQnA && questionMarkCount > 0].filter(Boolean).length;
+  if (formatKinds >= 3 || (hasMcq && hasBlanks && lines.length >= 4)) {
+    return { type: 'Mixed Historical Content', labelOdia: 'ମିଶ୍ରିତ ପ୍ରଶ୍ନ ଓ ଐତିହାସିକ ତଥ୍ୟ', labelEng: 'Mixed Historical Content', confidence: 'high' };
+  }
+  if (hasMcq) {
+    return { type: 'Existing MCQ', labelOdia: 'ବିକଳ୍ପ ପ୍ରଶ୍ନ (MCQ)', labelEng: 'Existing MCQ', confidence: 'high' };
+  }
+  if (hasTf && !hasBlanks) {
+    return { type: 'True/False', labelOdia: 'ସତ୍ୟ / ମିଥ୍ୟା ବିବୃତି', labelEng: 'True/False', confidence: 'high' };
+  }
+  if (hasBlanks && (explicitAnsLines > 0 || hasAnswerKeyHeader || inlineAnsMatches > 0)) {
+    return { type: 'Fill in the Blanks', labelOdia: 'ଶୂନ୍ୟସ୍ଥାନ ପୂରଣ (ଉତ୍ତର ସହିତ)', labelEng: 'Fill in the Blanks', confidence: 'high' };
+  }
+  if (hasBlanks) {
+    return { type: 'Fill in the Blanks', labelOdia: 'ଶୂନ୍ୟସ୍ଥାନ ପୂରଣ', labelEng: 'Fill in the Blanks', confidence: 'high' };
+  }
+  if (hasQnA && (questionMarkCount > 0 || explicitAnsLines > 0)) {
+    return { type: 'Existing Q&A', labelOdia: 'ପ୍ରଶ୍ନ ଓ ଉତ୍ତର', labelEng: 'Existing Q&A', confidence: 'high' };
+  }
+  if (questionMarkCount >= Math.max(1, Math.ceil(lines.length * 0.5))) {
+    return { type: 'Only Questions', labelOdia: 'କେବଳ ପ୍ରଶ୍ନ', labelEng: 'Only Questions', confidence: 'high' };
+  }
+
+  // Distinguish Only Answers vs Factual Statements vs Historical Paragraph
+  const nonQuestionShortItems = lines.filter((l) => {
+    const body = l.replace(/^[\d୦-୯A-Za-z]+[\.\)\-]\s*/, '').replace(/[।.]$/, '').trim();
+    const wordCount = body.split(/\s+/).filter(Boolean).length;
+    const hasSentenceVerb =
+      /\b(?:is|are|was|were|had|founded|built|composed|wrote|deciphered|ruled|visited|started|launched|fought|happened|became)\b|ଅଟେ|ଥିଲେ|ଥିଲା|କରିଥିଲେ|ରଚନା|ପ୍ରତିଷ୍ଠା|ପାଠୋଦ୍ଧାର|ହୋଇଥିଲା|କୁହାଯାଏ/i.test(
+        body
+      );
+    return wordCount > 0 && wordCount <= 5 && !hasSentenceVerb && !body.includes('?');
+  });
+  if (nonQuestionShortItems.length >= Math.max(1, Math.ceil(lines.length * 0.7)) && !raw.includes('?')) {
+    return { type: 'Only Answers', labelOdia: 'କେବଳ ଉତ୍ତର / ବିଷୟ ଶବ୍ଦ', labelEng: 'Only Answers', confidence: 'high' };
+  }
+
+  const sentences = splitParagraphIntoFactBlocks(raw);
+  if (lines.length === 1 && sentences.length >= 3 && raw.length >= 160) {
+    return { type: 'Historical Paragraph', labelOdia: 'ଐତିହାସିକ ଅନୁଚ୍ଛେଦ / ପାଠ୍ୟ ଟିପ୍ପଣୀ', labelEng: 'Historical Paragraph', confidence: 'high' };
+  }
+  if (sentences.length >= 1 && !questionMarkCount) {
+    return { type: 'Factual Statements', labelOdia: 'ତଥ୍ୟଭିତ୍ତିକ ବାକ୍ୟ', labelEng: 'Factual Statements', confidence: 'medium' };
+  }
+  return { type: 'Mixed Historical Content', labelOdia: 'ମିଶ୍ରିତ ଐତିହାସିକ ବିଷୟବସ୍ତୁ', labelEng: 'Mixed Historical Content', confidence: 'medium' };
 }
 
 export function parseAndConvertPastedText(rawText: string, meta: Partial<Question>): Question[] {
@@ -545,6 +630,9 @@ function parseSingleQuestionBlock(
     marks,
     options: options.length > 0 ? options : undefined,
     correctAnswer: resolvedCorrect,
+    originalAnswer: resolvedCorrect || undefined,
+    sourceQuestionId: `sq_${_index}`,
+    sourceAnswerId: resolvedCorrect ? `sa_${_index}` : undefined,
     explanationCorrect,
     explanationIncorrect: incorrectExplanations.length > 0 ? incorrectExplanations : undefined,
     modelAnswer: pattern === 'short' || pattern === 'long' ? (resolvedCorrect || explanationStr || undefined) : undefined,
@@ -858,9 +946,15 @@ MANDATORY RULES:
   }));
 }
 
+export type HistoryEra = 'ancient' | 'medieval' | 'modern' | 'odisha' | 'general';
+
 export interface HistoryKnowledgeEntry {
   keywords: string[];
+  era?: HistoryEra;
+  role?: ConceptCategory;
   category?: 'city' | 'person' | 'year' | 'study' | 'place' | 'source' | 'general';
+  evidenceSource?: string;
+  disputedNote?: string;
   answerOdia: string;
   answerEng: string;
   reverseQuestionOdia?: string;
@@ -1029,8 +1123,11 @@ export const ANCIENT_HISTORY_KNOWLEDGE: HistoryKnowledgeEntry[] = [
     distractorsEng: ['Emperor Ashoka', 'Gautamiputra Satakarni', 'Samudragupta']
   },
   {
-    keywords: ['ପ୍ରୟାଗ ପ୍ରଶସ୍ତି', 'prayag prashasti', 'ଆଲ୍ଲାହାବାଦ ପ୍ରଶସ୍ତି', 'ଆଲ୍ଲାହାବାଦ', 'ଆଲାହାବାଦ ପ୍ରଶସ୍ତି', 'ଆଲାହାବାଦ', 'ଆହ୍ଲାବାଦ', 'allahabad prashasti', 'allahabad pillar', 'ହରିଷେଣ', 'harisena', 'samudragupta', 'ସମୁଦ୍ରଗୁପ୍ତ'],
+    keywords: ['ପ୍ରୟାଗ ପ୍ରଶସ୍ତି', 'prayag prashasti', 'ଆଲ୍ଲାହାବାଦ ପ୍ରଶସ୍ତି', 'ଆଲ୍ଲାହାବାଦ', 'ଆଲାହାବାଦ ପ୍ରଶସ୍ତି', 'ଆଲାହାବାଦ', 'ଆହ୍ଲାବାଦ', 'allahabad prashasti', 'allahabad pillar', 'ହରିଷେଣ', 'harisena'],
+    era: 'ancient',
+    role: 'author',
     category: 'person',
+    evidenceSource: 'Prayag Prashasti (Allahabad Pillar Inscription, Lines 31-33)',
     answerOdia: 'ହରିଷେଣ (Harisena)',
     answerEng: 'Harisena',
     reverseQuestionOdia: 'ସମୁଦ୍ରଗୁପ୍ତଙ୍କ ବିଜୟଗାଥା ବର୍ଣ୍ଣିତ \'ଆଲ୍ଲାହାବାଦ / ପ୍ରୟାଗ ପ୍ରଶସ୍ତି\' କିଏ ରଚନା କରିଥିଲେ?',
@@ -1039,6 +1136,21 @@ export const ANCIENT_HISTORY_KNOWLEDGE: HistoryKnowledgeEntry[] = [
     explanationEng: 'Court poet Harisena composed the Allahabad (Prayag) Prashasti celebrating the military triumphs of Samudragupta.',
     distractorsOdia: ['ରବିକୀର୍ତ୍ତି (Ravikirti)', 'ବାଣଭଟ୍ଟ (Banabhatta)', 'କାଳିଦାସ (Kalidasa)'],
     distractorsEng: ['Ravikirti', 'Banabhatta', 'Kalidasa']
+  },
+  {
+    keywords: ['ପ୍ରୟାଗ ପ୍ରଶସ୍ତି', 'prayag prashasti', 'ଆଲ୍ଲାହାବାଦ ପ୍ରଶସ୍ତି', 'ଆଲାହାବାଦ ପ୍ରଶସ୍ତି', 'allahabad prashasti', 'allahabad pillar', 'samudragupta', 'ସମୁଦ୍ରଗୁପ୍ତ'],
+    era: 'ancient',
+    role: 'subject_ruler',
+    category: 'person',
+    evidenceSource: 'Prayag Prashasti (Allahabad Pillar Inscription of Samudragupta)',
+    answerOdia: 'ସମୁଦ୍ରଗୁପ୍ତ (Samudragupta)',
+    answerEng: 'Samudragupta',
+    reverseQuestionOdia: 'ଆଲ୍ଲାହାବାଦ ପ୍ରଶସ୍ତିରେ କେଉଁ ଗୁପ୍ତ ସମ୍ରାଟଙ୍କ ବିଜୟ ଓ କୀର୍ତ୍ତି ବର୍ଣ୍ଣିତ ହୋଇଛି?',
+    reverseQuestionEng: 'Whose victories and achievements are described in the Allahabad Prashasti?',
+    explanationOdia: 'ଆଲ୍ଲାହାବାଦ (ପ୍ରୟାଗ) ପ୍ରଶସ୍ତିରେ ଗୁପ୍ତ ସମ୍ରାଟ ସମୁଦ୍ରଗୁପ୍ତଙ୍କ ଆର୍ଯ୍ୟାବର୍ତ୍ତ ଓ ଦକ୍ଷିଣାପଥ ବିଜୟ ତଥା ପ୍ରଶାସନିକ କୀର୍ତ୍ତି ବର୍ଣ୍ଣିତ ହୋଇଛି; ଏହାକୁ ହରିଷେଣ ରଚନା କରିଥିଲେ।',
+    explanationEng: 'The Allahabad (Prayag) Prashasti records the military victories and political achievements of Gupta Emperor Samudragupta (composed by Harisena).',
+    distractorsOdia: ['ପ୍ରଥମ ଚନ୍ଦ୍ରଗୁପ୍ତ (Chandragupta I)', 'ଦ୍ୱିତୀୟ ଚନ୍ଦ୍ରଗୁପ୍ତ (Chandragupta II)', 'ସ୍କନ୍ଦଗୁପ୍ତ (Skandagupta)'],
+    distractorsEng: ['Chandragupta I', 'Chandragupta II', 'Skandagupta']
   },
   {
     keywords: ['ମାଦଳା ପାଞ୍ଜି', 'madala panji', 'ଶ୍ରୀଜଗନ୍ନାଥ ମନ୍ଦିର'],
@@ -1101,8 +1213,11 @@ export const ANCIENT_HISTORY_KNOWLEDGE: HistoryKnowledgeEntry[] = [
     distractorsEng: ['Numismatics', 'Epigraphy', 'Geology']
   },
   {
-    keywords: ['ଫାହିୟାନ', 'fa-hien', 'faxian'],
+    keywords: ['ଫାହିୟାନ', 'fa-hien', 'faxian', 'chinese buddhist pilgrim', 'ଚୀନା ବୌଦ୍ଧ ପରିବ୍ରାଜକ', 'ଦ୍ୱିତୀୟ ଚନ୍ଦ୍ରଗୁପ୍ତ', 'chandragupta ii'],
+    era: 'ancient',
+    role: 'traveller',
     category: 'person',
+    evidenceSource: 'Fo-Kwo-Ki (Record of Buddhistic Kingdoms by Fa-Hien)',
     answerOdia: 'ଫାହିୟାନ (Fa-Hien)',
     answerEng: 'Fa-Hien (Faxian)',
     reverseQuestionOdia: 'ଦ୍ୱିତୀୟ ଚନ୍ଦ୍ରଗୁପ୍ତଙ୍କ ରାଜତ୍ୱ କାଳରେ କେଉଁ ଚୀନା ବୌଦ୍ଧ ପରିବ୍ରାଜକ ଭାରତ ଆସିଥିଲେ?',
@@ -1113,8 +1228,26 @@ export const ANCIENT_HISTORY_KNOWLEDGE: HistoryKnowledgeEntry[] = [
     distractorsEng: ['Hiuen Tsang', 'I-Tsing', 'Megasthenes']
   },
   {
-    keywords: ['ହ୍ୟୁଏନସାଂ', 'hiuen tsang', 'xuanzang', 'ସି-ୟୁ-କି'],
+    keywords: ['ଫାହିୟାନ', 'fa-hien', 'faxian', 'ଦ୍ୱିତୀୟ ଚନ୍ଦ୍ରଗୁପ୍ତ', 'chandragupta ii'],
+    era: 'ancient',
+    role: 'reigning_ruler',
     category: 'person',
+    evidenceSource: 'Gupta Period Travel Account of Fa-Hien (c. 399–412 CE)',
+    answerOdia: 'ଦ୍ୱିତୀୟ ଚନ୍ଦ୍ରଗୁପ୍ତ (Chandragupta II)',
+    answerEng: 'Chandragupta II (Vikramaditya)',
+    reverseQuestionOdia: 'ଚୀନା ପରିବ୍ରାଜକ ଫାହିୟାନ କେଉଁ ଗୁପ୍ତ ସମ୍ରାଟଙ୍କ ରାଜତ୍ୱ କାଳରେ ଭାରତ ଭ୍ରମଣ କରିଥିଲେ?',
+    reverseQuestionEng: 'During whose reign did the Chinese pilgrim Fa-Hien visit India?',
+    explanationOdia: 'ଚୀନା ପରିବ୍ରାଜକ ଫାହିୟାନ ଗୁପ୍ତ ସମ୍ରାଟ ଦ୍ୱିତୀୟ ଚନ୍ଦ୍ରଗୁପ୍ତ (ବିକ୍ରମାଦିତ୍ୟ)ଙ୍କ ରାଜତ୍ୱ କାଳରେ ଭାରତ ଆସି ଗୁପ୍ତ ସାମ୍ରାଜ୍ୟର ସୁଶାସନ ବର୍ଣ୍ଣନା କରିଥିଲେ।',
+    explanationEng: 'Chinese pilgrim Fa-Hien visited India during the reign of Gupta Emperor Chandragupta II (Vikramaditya).',
+    distractorsOdia: ['ସମୁଦ୍ରଗୁପ୍ତ (Samudragupta)', 'କୁମାରଗୁପ୍ତ (Kumaragupta I)', 'ସ୍କନ୍ଦଗୁପ୍ତ (Skandagupta)'],
+    distractorsEng: ['Samudragupta', 'Kumaragupta I', 'Skandagupta']
+  },
+  {
+    keywords: ['ହ୍ୟୁଏନସାଂ', 'hiuen tsang', 'xuanzang', 'ସି-ୟୁ-କି', 'si-yu-ki', 'chinese traveller', 'ହର୍ଷବର୍ଦ୍ଧନଙ୍କ ସମୟରେ', 'harsha reign'],
+    era: 'ancient',
+    role: 'traveller',
+    category: 'person',
+    evidenceSource: 'Si-Yu-Ki (Great Tang Records on the Western Regions)',
     answerOdia: 'ହ୍ୟୁଏନସାଂ (Hiuen Tsang)',
     answerEng: 'Hiuen Tsang (Xuanzang)',
     reverseQuestionOdia: 'ହର୍ଷବର୍ଦ୍ଧନଙ୍କ ସମୟରେ ଭାରତ ଆସିଥିବା କେଉଁ ଚୀନା ପରିବ୍ରାଜକ \'ସି-ୟୁ-କି\' ରଚନା କରିଥିଲେ?',
@@ -1123,6 +1256,21 @@ export const ANCIENT_HISTORY_KNOWLEDGE: HistoryKnowledgeEntry[] = [
     explanationEng: 'Hiuen Tsang visited India during Emperor Harsha\'s reign and authored Si-Yu-Ki, describing Odisha\'s Buddhist centers.',
     distractorsOdia: ['ଫାହିୟାନ (Fa-Hien)', 'ମେଗାସ୍ଥିନିସ (Megasthenes)', 'ଅଲବେରୁନୀ (Al-Biruni)'],
     distractorsEng: ['Fa-Hien', 'Megasthenes', 'Al-Biruni']
+  },
+  {
+    keywords: ['ହ୍ୟୁଏନସାଂ', 'hiuen tsang', 'xuanzang', 'ହର୍ଷବର୍ଦ୍ଧନ', 'harshavardhana'],
+    era: 'ancient',
+    role: 'reigning_ruler',
+    category: 'person',
+    evidenceSource: 'Si-Yu-Ki & Banabhatta\'s Harshacharita',
+    answerOdia: 'ହର୍ଷବର୍ଦ୍ଧନ (Harshavardhana)',
+    answerEng: 'Harshavardhana',
+    reverseQuestionOdia: 'ଚୀନା ପରିବ୍ରାଜକ ହ୍ୟୁଏନସାଂ କେଉଁ ସମ୍ରାଟଙ୍କ ରାଜତ୍ୱ କାଳରେ ଭାରତ ଭ୍ରମଣ କରିଥିଲେ?',
+    reverseQuestionEng: 'During whose reign did Hiuen Tsang visit India?',
+    explanationOdia: 'ଚୀନା ପରିବ୍ରାଜକ ହ୍ୟୁଏନସାଂ (Xuanzang) କନୌଜର ସମ୍ରାଟ ହର୍ଷବର୍ଦ୍ଧନଙ୍କ ରାଜତ୍ୱ କାଳରେ ଭାରତ ଭ୍ରମଣ କରିଥିଲେ ଏବଂ କନୌଜ ମହାସଭାରେ ଯୋଗ ଦେଇଥିଲେ।',
+    explanationEng: 'Chinese Buddhist scholar Hiuen Tsang visited India during the reign of Emperor Harshavardhana of Kannauj.',
+    distractorsOdia: ['ସମୁଦ୍ରଗୁପ୍ତ (Samudragupta)', 'ଅଶୋକ (Ashoka)', 'କନିଷ୍କ (Kanishka)'],
+    distractorsEng: ['Samudragupta', 'Ashoka', 'Kanishka']
   },
   {
     keywords: ['capital of india', 'new delhi', 'delhi is the capital', 'ଭାରତର ରାଜଧାନୀ'],
@@ -1234,7 +1382,10 @@ export const ANCIENT_HISTORY_KNOWLEDGE: HistoryKnowledgeEntry[] = [
   },
   {
     keywords: ['ଜୁନାଗଡ଼', 'ଗିରନାର', 'junagadh', 'girnar', 'ରୁଦ୍ରଦାମନ', 'rudradaman'],
+    era: 'ancient',
+    role: 'ruler',
     category: 'person',
+    evidenceSource: 'Junagadh (Girnar) Sanskrit Rock Inscription of Rudradaman I (c. 150 CE)',
     answerOdia: 'ରୁଦ୍ରଦାମନ (Rudradaman I)',
     answerEng: 'Rudradaman I',
     reverseQuestionOdia: 'ସଂସ୍କୃତ ଭାଷାରେ ଲିଖିତ ପ୍ରଥମ ଦୀର୍ଘ ଜୁନାଗଡ଼ (ଗିରନାର) ଶିଳାଲେଖ କେଉଁ ଶକ ରାଜାଙ୍କର ଅଟେ?',
@@ -1243,8 +1394,359 @@ export const ANCIENT_HISTORY_KNOWLEDGE: HistoryKnowledgeEntry[] = [
     explanationEng: 'Shaka ruler Rudradaman I issued the Junagadh (Girnar) Rock Inscription (c. 150 CE), India\'s earliest major inscription in chaste Sanskrit.',
     distractorsOdia: ['ଖାରବେଳ (Kharavela)', 'କନିଷ୍କ (Kanishka)', 'ସମୁଦ୍ରଗୁପ୍ତ (Samudragupta)'],
     distractorsEng: ['Kharavela', 'Kanishka', 'Samudragupta']
+  },
+  // --- Role-separated Script vs Language, Inscription Authors & Multi-Era Entries (Ancient, Medieval, Modern, Odisha) ---
+  {
+    keywords: ['ଅଶୋକଙ୍କ ଅଧିକାଂଶ ଶିଳାଲେଖ କେଉଁ ଭାଷା', 'ଅଶୋକଙ୍କ ଶିଳାଲେଖ', 'ashokan inscriptions', 'ashoka\'s inscriptions', 'ashoka edicts', 'ପ୍ରାକୃତ ଭାଷା', 'prakrit'],
+    era: 'ancient',
+    role: 'language',
+    category: 'general',
+    evidenceSource: 'Major & Minor Rock Edicts of Ashoka (Prakrit dialects in Brahmi/Kharoshthi)',
+    answerOdia: 'ପ୍ରାକୃତ (Prakrit)',
+    answerEng: 'Prakrit',
+    reverseQuestionOdia: 'ସମ୍ରାଟ ଅଶୋକଙ୍କ ଅଧିକାଂଶ ଶିଳାଲେଖ କେଉଁ ଭାଷାରେ ରଚିତ ହୋଇଥିଲା?',
+    reverseQuestionEng: 'In which language were most of Emperor Ashoka\'s inscriptions composed?',
+    explanationOdia: 'ସମ୍ରାଟ ଅଶୋକଙ୍କ ଅଧିକାଂଶ ଶିଳାଲେଖ ସାଧାରଣ ଲୋକଙ୍କ ବୋଧଗମ୍ୟ \'ପ୍ରାକୃତ\' ଭାଷାରେ ରଚିତ ହୋଇଥିଲା (ମୁଖ୍ୟତଃ ବ୍ରାହ୍ମୀ ଲିପିରେ)।',
+    explanationEng: 'Most of Emperor Ashoka\'s edicts were composed in Prakrit (commonly written in the Brahmi script) so ordinary subjects could understand them.',
+    distractorsOdia: ['ସଂସ୍କୃତ (Sanskrit)', 'ପାଲି (Pali)', 'ତାମିଲ (Tamil)'],
+    distractorsEng: ['Sanskrit', 'Pali', 'Tamil']
+  },
+  {
+    keywords: ['ଐହୋଲ ପ୍ରଶସ୍ତିର ରଚୟିତା', 'aihole inscription author', 'composed aihole', 'ରବିକୀର୍ତ୍ତି', 'ravikirti'],
+    era: 'ancient',
+    role: 'author',
+    category: 'person',
+    evidenceSource: 'Aihole Meguti Temple Inscription (634 CE) by Ravikirti',
+    answerOdia: 'ରବିକୀର୍ତ୍ତି (Ravikirti)',
+    answerEng: 'Ravikirti',
+    reverseQuestionOdia: 'ଚାଲୁକ୍ୟ ନରେଶ ଦ୍ୱିତୀୟ ପୁଲକେଶୀଙ୍କ \'ଐହୋଲ ପ୍ରଶସ୍ତି\' କିଏ ରଚନା କରିଥିଲେ?',
+    reverseQuestionEng: 'Who composed the Aihole Inscription of Chalukya King Pulakeshin II?',
+    explanationOdia: 'ବାଦାମୀର ଚାଲୁକ୍ୟ ରାଜା ଦ୍ୱିତୀୟ ପୁଲକେଶୀଙ୍କ ଦରବାରୀ ଜୈନ କବି ରବିକୀର୍ତ୍ତି ୬୩୪ ଖ୍ରୀଷ୍ଟାବ୍ଦରେ ଐହୋଲ ପ୍ରଶସ୍ତି ରଚନା କରିଥିଲେ।',
+    explanationEng: 'Ravikirti, the court poet of Chalukya ruler Pulakeshin II, composed the Aihole Inscription in 634 CE.',
+    distractorsOdia: ['ହରିଷେଣ (Harisena)', 'ବାଣଭଟ୍ଟ (Banabhatta)', 'କାଳିଦାସ (Kalidasa)'],
+    distractorsEng: ['Harisena', 'Banabhatta', 'Kalidasa']
+  },
+  {
+    keywords: ['ଐହୋଲ', 'aihole inscription', 'pulakeshin', 'ପୁଲକେଶୀ'],
+    era: 'ancient',
+    role: 'subject_ruler',
+    category: 'person',
+    evidenceSource: 'Aihole Inscription (634 CE) of Chalukya King Pulakeshin II',
+    answerOdia: 'ଦ୍ୱିତୀୟ ପୁଲକେଶୀ (Pulakeshin II)',
+    answerEng: 'Pulakeshin II',
+    reverseQuestionOdia: 'ଐହୋଲ ଶିଳାଲେଖରେ କେଉଁ ଚାଲୁକ୍ୟ ସମ୍ରାଟଙ୍କ ବିଜୟ ଓ କୀର୍ତ୍ତି ବର୍ଣ୍ଣିତ ହୋଇଛି?',
+    reverseQuestionEng: 'Whose victories are described in the Aihole Inscription?',
+    explanationOdia: 'ଐହୋଲ ଶିଳାଲେଖରେ ବାଦାମୀର ଚାଲୁକ୍ୟ ସମ୍ରାଟ ଦ୍ୱିତୀୟ ପୁଲକେଶୀଙ୍କ ବିଜୟ ତଥା ହର୍ଷବର୍ଦ୍ଧନଙ୍କ ଉପରେ ତାଙ୍କର ବିଜୟ ବର୍ଣ୍ଣିତ ଅଛି।',
+    explanationEng: 'The Aihole Inscription celebrates the military victories of Chalukya Emperor Pulakeshin II, including his defeat of Harshavardhana.',
+    distractorsOdia: ['ହର୍ଷବର୍ଦ୍ଧନ (Harshavardhana)', 'ପ୍ରଥମ ନରସିଂହବର୍ମନ', 'ରାଜେନ୍ଦ୍ର ଚୋଳ'],
+    distractorsEng: ['Harshavardhana', 'Narasimhavarman I', 'Rajendra Chola I']
+  },
+  // Medieval India
+  {
+    keywords: ['ତରାଇନର ପ୍ରଥମ ଯୁଦ୍ଧ', 'first battle of tarain', 'ତରାଇନ୍ ପ୍ରଥମ'],
+    era: 'medieval',
+    role: 'year_date',
+    category: 'year',
+    evidenceSource: 'Tabaqat-i-Nasiri & Prithviraj Raso (1191 CE)',
+    answerOdia: '୧୧୯୧ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1191 CE)',
+    answerEng: '1191 CE',
+    reverseQuestionOdia: 'ପୃଥ୍ୱୀରାଜ ଚୌହାନ ଓ ମହମ୍ମଦ ଘୋରୀଙ୍କ ମଧ୍ୟରେ ତରାଇନର ପ୍ରଥମ ଯୁଦ୍ଧ କେବେ ହୋଇଥିଲା?',
+    reverseQuestionEng: 'In which year was the First Battle of Tarain fought between Prithviraj Chauhan and Muhammad Ghori?',
+    explanationOdia: '୧୧୯୧ ଖ୍ରୀଷ୍ଟାବ୍ଦରେ ତରାଇନର ପ୍ରଥମ ଯୁଦ୍ଧରେ ପୃଥ୍ୱୀରାଜ ଚୌହାନ ମହମ୍ମଦ ଘୋରୀଙ୍କୁ ପରାସ୍ତ କରିଥିଲେ।',
+    explanationEng: 'The First Battle of Tarain was fought in 1191 CE, in which Prithviraj Chauhan defeated Muhammad Ghori.',
+    distractorsOdia: ['୧୧୯୨ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1192 CE)', '୧୧୯୪ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1194 CE)', '୧୨୦୬ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1206 CE)'],
+    distractorsEng: ['1192 CE', '1194 CE', '1206 CE']
+  },
+  {
+    keywords: ['ଇକତା ବ୍ୟବସ୍ଥା', 'iqta system', 'ଇକତା ପ୍ରଥା', 'iltutmish', 'ଇଲତୁତମିସ'],
+    era: 'medieval',
+    role: 'ruler',
+    category: 'person',
+    evidenceSource: 'Delhi Sultanate Administrative Records (Iltutmish, r. 1211–1236 CE)',
+    answerOdia: 'ଇଲତୁତମିସ (Iltutmish)',
+    answerEng: 'Iltutmish',
+    reverseQuestionOdia: 'ଦିଲ୍ଲୀ ସଲତନତରେ ସଂଗଠିତ \'ଇକତା ବ୍ୟବସ୍ଥା\' (Iqta System) କିଏ ପ୍ରବର୍ତ୍ତନ କରିଥିଲେ?',
+    reverseQuestionEng: 'Who institutionalized the Iqta system in the Delhi Sultanate?',
+    explanationOdia: 'ଦିଲ୍ଲୀ ସଲତନତର ପ୍ରକୃତ ପ୍ରତିଷ୍ଠାତା ଶମସୁଦ୍ଦିନ ଇଲତୁତମିସ ପ୍ରଶାସନିକ ଓ ରାଜସ୍ୱ ସଂଗ୍ରହ ପାଇଁ \'ଇକତା ବ୍ୟବସ୍ଥା\' ପ୍ରବର୍ତ୍ତନ କରିଥିଲେ।',
+    explanationEng: 'Sultan Iltutmish institutionalized the Iqta land-revenue assignment system in the Delhi Sultanate.',
+    distractorsOdia: ['କୁତୁବୁଦ୍ଦିନ ଆଇବାକ (Qutb-ud-din Aibak)', 'ବାଲବନ (Balban)', 'ଆଲାଉଦ୍ଦିନ ଖିଲଜୀ (Alauddin Khalji)'],
+    distractorsEng: ['Qutb-ud-din Aibak', 'Balban', 'Alauddin Khalji']
+  },
+  {
+    keywords: ['ପାନିପଥର ପ୍ରଥମ ଯୁଦ୍ଧ', 'first battle of panipat', 'ପାନିପଥ ପ୍ରଥମ'],
+    era: 'medieval',
+    role: 'year_date',
+    category: 'year',
+    evidenceSource: 'Baburnama (April 21, 1526 CE)',
+    answerOdia: '୧୫୨୬ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1526 CE)',
+    answerEng: '1526 CE',
+    reverseQuestionOdia: 'ବାବର ଓ ଇବ୍ରାହିମ ଲୋଦୀଙ୍କ ମଧ୍ୟରେ ପାନିପଥର ପ୍ରଥମ ଯୁଦ୍ଧ କେବେ ସଂଘଟିତ ହୋଇଥିଲା?',
+    reverseQuestionEng: 'When was the First Battle of Panipat fought between Babur and Ibrahim Lodi?',
+    explanationOdia: '୧୫୨୬ ଖ୍ରୀଷ୍ଟାବ୍ଦରେ ପାନିପଥର ପ୍ରଥମ ଯୁଦ୍ଧରେ ବାବର ଇବ୍ରାହିମ ଲୋଦୀଙ୍କୁ ପରାସ୍ତ କରି ଭାରତରେ ମୋଗଲ ସାମ୍ରାଜ୍ୟ ପ୍ରତିଷ୍ଠା କରିଥିଲେ।',
+    explanationEng: 'Fought in 1526 CE, Babur defeated Ibrahim Lodi in the First Battle of Panipat and founded the Mughal Empire in India.',
+    distractorsOdia: ['୧୫୨୭ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1527 CE)', '୧୫୫୬ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1556 CE)', '୧୭୬୧ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1761 CE)'],
+    distractorsEng: ['1527 CE', '1556 CE', '1761 CE']
+  },
+  {
+    keywords: ['ଆଇନ-ଇ-ଆକବରୀ', 'ain-i-akbari', 'ଆକବରନାମା', 'akbarnama', 'ଅବୁଲ ଫଜଲ', 'abul fazl'],
+    era: 'medieval',
+    role: 'author',
+    category: 'person',
+    evidenceSource: 'Akbarnama / Ain-i-Akbari by Abul Fazl Allami',
+    answerOdia: 'ଅବୁଲ ଫଜଲ (Abul Fazl)',
+    answerEng: 'Abul Fazl',
+    reverseQuestionOdia: 'ମୋଗଲ ଯୁଗର ପ୍ରସିଦ୍ଧ ଗ୍ରନ୍ଥ \'ଆଇନ-ଇ-ଆକବରୀ\' ଓ \'ଆକବରନାମା\'ର ରଚୟିତା କିଏ?',
+    reverseQuestionEng: 'Who authored Ain-i-Akbari and Akbarnama?',
+    explanationOdia: 'ସମ୍ରାଟ ଆକବରଙ୍କ ନବରତ୍ନଙ୍କ ମଧ୍ୟରୁ ଅନ୍ୟତମ ଅବୁଲ ଫଜଲ ପାର୍ସୀ ଭାଷାରେ \'ଆକବରନାମା\' ଏବଂ ଏହାର ତୃତୀୟ ଖଣ୍ଡ \'ଆଇନ-ଇ-ଆକବରୀ\' ରଚନା କରିଥିଲେ।',
+    explanationEng: 'Abul Fazl, Akbar\'s court historian, authored Akbarnama and its third volume, Ain-i-Akbari, in Persian.',
+    distractorsOdia: ['ବଦାୟୁନୀ (Badauni)', 'ନିଜାମୁଦ୍ଦିନ ଅହମଦ', 'ଫୈଜୀ (Faizi)'],
+    distractorsEng: ['Badauni', 'Nizamuddin Ahmad', 'Faizi']
+  },
+  {
+    keywords: ['ମନସବଦାରୀ', 'mansabdari', 'ଆକବର', 'akbar'],
+    era: 'medieval',
+    role: 'ruler',
+    category: 'person',
+    evidenceSource: 'Ain-i-Akbari (Mughal Mansabdari Grading System under Akbar)',
+    answerOdia: 'ସମ୍ରାଟ ଆକବର (Akbar)',
+    answerEng: 'Emperor Akbar',
+    reverseQuestionOdia: 'ମୋଗଲ ସାମ୍ରାଜ୍ୟରେ ସାମରିକ ଓ ବେସାମରିକ \'ମନସବଦାରୀ ପ୍ରଥା\' କିଏ ପ୍ରବର୍ତ୍ତନ କରିଥିଲେ?',
+    reverseQuestionEng: 'Which Mughal emperor introduced the Mansabdari system?',
+    explanationOdia: 'ମୋଗଲ ସମ୍ରାଟ ଆକବର ୧୫୭୧ ଖ୍ରୀଷ୍ଟାବ୍ଦରେ ଜାତ (Zat) ଓ ସୱାର (Sawar) ଆଧାରିତ ମନସବଦାରୀ ପ୍ରଶାସନିକ ବ୍ୟବସ୍ଥା ପ୍ରବର୍ତ୍ତନ କରିଥିଲେ।',
+    explanationEng: 'Mughal Emperor Akbar introduced the Mansabdari administrative and military ranking system based on Zat and Sawar.',
+    distractorsOdia: ['ବାବର (Babur)', 'ଜାହାଙ୍ଗୀର (Jahangir)', 'ଔରଙ୍ଗଜେବ (Aurangzeb)'],
+    distractorsEng: ['Babur', 'Jahangir', 'Aurangzeb']
+  },
+  {
+    keywords: ['ବିଜୟନଗର ସାମ୍ରାଜ୍ୟ', 'vijayanagara empire', 'ହରିହର', 'ବୁକ୍କା', 'harihara'],
+    era: 'medieval',
+    role: 'ruler',
+    category: 'person',
+    evidenceSource: 'Sangama Dynasty Foundation Inscriptions (1336 CE)',
+    answerOdia: 'ହରିହର ଓ ବୁକ୍କା ରାୟ (Harihara I & Bukka Raya I)',
+    answerEng: 'Harihara I and Bukka Raya I',
+    reverseQuestionOdia: '୧୩୩୬ ଖ୍ରୀଷ୍ଟାବ୍ଦରେ ଦକ୍ଷିଣ ଭାରତରେ ବିଜୟନଗର ସାମ୍ରାଜ୍ୟ କିଏ ପ୍ରତିଷ୍ଠା କରିଥିଲେ?',
+    reverseQuestionEng: 'Who founded the Vijayanagara Empire in 1336 CE?',
+    explanationOdia: 'ସଙ୍ଗମ ବଂଶର ଦୁଇ ଭାଇ ପ୍ରଥମ ହରିହର ଓ ପ୍ରଥମ ବୁକ୍କା ରାୟ ୧୩୩୬ ଖ୍ରୀଷ୍ଟାବ୍ଦରେ ତୁଙ୍ଗଭଦ୍ରା ନଦୀ କୂଳରେ ବିଜୟନଗର ସାମ୍ରାଜ୍ୟ ପ୍ରତିଷ୍ଠା କରିଥିଲେ।',
+    explanationEng: 'Brothers Harihara I and Bukka Raya I of the Sangama dynasty founded the Vijayanagara Empire in 1336 CE.',
+    distractorsOdia: ['କୃଷ୍ଣଦେବ ରାୟ (Krishnadevaraya)', 'ଦେବରାୟ ଦ୍ୱିତୀୟ', 'ମହମ୍ମଦ ବିନ ତୁଗଲକ'],
+    distractorsEng: ['Krishnadevaraya', 'Deva Raya II', 'Muhammad bin Tughluq']
+  },
+  // Modern India
+  {
+    keywords: ['ପଲାଶୀ ଯୁଦ୍ଧ', 'battle of plassey', 'ପଲାଶୀ'],
+    era: 'modern',
+    role: 'year_date',
+    category: 'year',
+    evidenceSource: 'British East India Company Bengal Records (23 June 1757)',
+    answerOdia: '୧୭୫୭ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1757 CE)',
+    answerEng: '1757 CE',
+    reverseQuestionOdia: 'ରବର୍ଟ କ୍ଲାଇଭ ଓ ସିରାଜ-ଉଦ-ଦୌଲାଙ୍କ ମଧ୍ୟରେ ଐତିହାସିକ ପଲାଶୀ ଯୁଦ୍ଧ କେବେ ହୋଇଥିଲା?',
+    reverseQuestionEng: 'In which year was the Battle of Plassey fought?',
+    explanationOdia: '୧୭୫୭ ମସିହା ଜୁନ ୨୩ ତାରିଖରେ ପଲାଶୀ ଯୁଦ୍ଧରେ ବ୍ରିଟିଶ ଇଷ୍ଟ ଇଣ୍ଡିଆ କମ୍ପାନୀ ବଙ୍ଗ ନବାବ ସିରାଜ-ଉଦ-ଦୌଲାଙ୍କୁ ପରାସ୍ତ କରିଥିଲା।',
+    explanationEng: 'The Battle of Plassey was fought on 23 June 1757, establishing British political dominance in Bengal.',
+    distractorsOdia: ['୧୭୬୪ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1764 CE)', '୧୭୬୧ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1761 CE)', '୧୮୫୭ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1857 CE)'],
+    distractorsEng: ['1764 CE', '1761 CE', '1857 CE']
+  },
+  {
+    keywords: ['ବକ୍ସର ଯୁଦ୍ଧ', 'battle of buxar', 'ବକ୍ସର'],
+    era: 'modern',
+    role: 'year_date',
+    category: 'year',
+    evidenceSource: 'Bengal Military Consultations & Treaty of Allahabad Context (1764 CE)',
+    answerOdia: '୧୭୬୪ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1764 CE)',
+    answerEng: '1764 CE',
+    reverseQuestionOdia: 'ହେକ୍ଟର ମୁନରୋଙ୍କ ନେତୃତ୍ୱରେ ବ୍ରିଟିଶ ସେନା ଓ ମିଳିତ ଭାରତୀୟ ଶକ୍ତି ମଧ୍ୟରେ ବକ୍ସର ଯୁଦ୍ଧ କେବେ ହୋଇଥିଲା?',
+    reverseQuestionEng: 'In which year was the Battle of Buxar fought?',
+    explanationOdia: '୧୭୬୪ ମସିହା ଅକ୍ଟୋବର ୨୨ ତାରିଖରେ ବକ୍ସର ଯୁଦ୍ଧରେ ବ୍ରିଟିଶ ସେନା ବିଜୟୀ ହୋଇ ବଙ୍ଗ, ବିହାର ଓ ଓଡ଼ିଶାର ଦିୱାନୀ ଅଧିକାର ପାଇବାର ମାର୍ଗ ପ୍ରଶସ୍ତ କରିଥିଲା।',
+    explanationEng: 'Fought in 1764 CE, the British victory at the Battle of Buxar led directly to the Treaty of Allahabad and Diwani rights.',
+    distractorsOdia: ['୧୭୫୭ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1757 CE)', '୧୭୬୫ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1765 CE)', '୧୭୭୩ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1773 CE)'],
+    distractorsEng: ['1757 CE', '1765 CE', '1773 CE']
+  },
+  {
+    keywords: ['ଚିରସ୍ଥାୟୀ ବନ୍ଦୋବସ୍ତ', 'permanent settlement', 'cornwallis', 'ଲର୍ଡ଼ କର୍ଣ୍ଣୱାଲିସ'],
+    era: 'modern',
+    role: 'ruler',
+    category: 'person',
+    evidenceSource: 'Bengal Permanent Settlement Regulation I of 1793',
+    answerOdia: 'ଲର୍ଡ଼ କର୍ଣ୍ଣୱାଲିସ (Lord Cornwallis)',
+    answerEng: 'Lord Cornwallis',
+    reverseQuestionOdia: '୧୭୯୩ ମସିହାରେ ବଙ୍ଗ, ବିହାର ଓ ଓଡ଼ିଶାରେ \'ଚିରସ୍ଥାୟୀ ବନ୍ଦୋବସ୍ତ\' କିଏ ପ୍ରବର୍ତ୍ତନ କରିଥିଲେ?',
+    reverseQuestionEng: 'Who introduced the Permanent Settlement of Bengal in 1793?',
+    explanationOdia: 'ଗଭର୍ଣ୍ଣର ଜେନେରାଲ ଲର୍ଡ଼ କର୍ଣ୍ଣୱାଲିସ ୧୭୯୩ ମସିହାରେ ଜମିଦାରୀ ଆଧାରିତ ଚିରସ୍ଥାୟୀ ବନ୍ଦୋବସ୍ତ ପ୍ରବର୍ତ୍ତନ କରିଥିଲେ।',
+    explanationEng: 'Governor-General Lord Cornwallis introduced the Permanent Settlement in 1793 across Bengal, Bihar, and parts of Odisha.',
+    distractorsOdia: ['ୱାରେନ ହେଷ୍ଟିଙ୍ଗସ (Warren Hastings)', 'ଲର୍ଡ଼ ୱେଲେସଲୀ (Lord Wellesley)', 'ଥମାସ ମୁନରୋ (Thomas Munro)'],
+    distractorsEng: ['Warren Hastings', 'Lord Wellesley', 'Thomas Munro']
+  },
+  {
+    keywords: ['ଭାରତୀୟ ଜାତୀୟ କଂଗ୍ରେସ ପ୍ରତିଷ୍ଠା', 'indian national congress founded', 'indian national congress', 'କଂଗ୍ରେସ ପ୍ରତିଷ୍ଠା'],
+    era: 'modern',
+    role: 'year_date',
+    category: 'year',
+    evidenceSource: 'Proceedings of the First Indian National Congress, Bombay (Dec 1885)',
+    answerOdia: '୧୮୮୫ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1885 CE)',
+    answerEng: '1885 CE',
+    reverseQuestionOdia: 'ଭାରତୀୟ ଜାତୀୟ କଂଗ୍ରେସ (INC) କେଉଁ ମସିହାରେ ପ୍ରତିଷ୍ଠିତ ହୋଇଥିଲା?',
+    reverseQuestionEng: 'In which year was the Indian National Congress founded?',
+    explanationOdia: 'ଏ.ଓ. ହ୍ୟୁମଙ୍କ ଉଦ୍ୟମରେ ୧୮୮୫ ମସିହା ଡିସେମ୍ବର ୨୮ରେ ବମ୍ବେଠାରେ ଉମେଶ ଚନ୍ଦ୍ର ବାନାର୍ଜୀଙ୍କ ସଭାପତିତ୍ୱରେ ଭାରତୀୟ ଜାତୀୟ କଂଗ୍ରେସ ପ୍ରତିଷ୍ଠିତ ହୋଇଥିଲା।',
+    explanationEng: 'The Indian National Congress was founded in December 1885 in Bombay with A.O. Hume as key organizer and W.C. Bonnerjee as president.',
+    distractorsOdia: ['୧୮୫୭ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1857 CE)', '୧୯୦୫ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1905 CE)', '୧୯୦୬ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1906 CE)'],
+    distractorsEng: ['1857 CE', '1905 CE', '1906 CE']
+  },
+  {
+    keywords: ['ବ୍ରହ୍ମ ସମାଜ', 'brahmo samaj', 'ରାଜା ରାମମୋହନ ରାୟ', 'ram mohan roy'],
+    era: 'modern',
+    role: 'ruler',
+    category: 'person',
+    evidenceSource: 'Brahmo Sabha / Brahmo Samaj Foundation Record, Calcutta (1828 CE)',
+    answerOdia: 'ରାଜା ରାମମୋହନ ରାୟ (Raja Ram Mohan Roy)',
+    answerEng: 'Raja Ram Mohan Roy',
+    reverseQuestionOdia: '୧୮୨୮ ମସିହାରେ \'ବ୍ରହ୍ମ ସମାଜ\' କିଏ ପ୍ରତିଷ୍ଠା କରିଥିଲେ?',
+    reverseQuestionEng: 'Who founded the Brahmo Samaj in 1828?',
+    explanationOdia: 'ଆଧୁନିକ ଭାରତର ନବଜାଗରଣର ଜନକ ରାଜା ରାମମୋହନ ରାୟ ୧୮୨୮ ମସିହାରେ କଲିକତାରେ ବ୍ରହ୍ମ ସମାଜ ପ୍ରତିଷ୍ଠା କରିଥିଲେ।',
+    explanationEng: 'Social reformer Raja Ram Mohan Roy founded the Brahmo Samaj in Calcutta in 1828 to promote monotheism and social reform.',
+    distractorsOdia: ['ସ୍ୱାମୀ ଦୟାନନ୍ଦ ସରସ୍ୱତୀ', 'ସ୍ୱାମୀ ବିବେକାନନ୍ଦ', 'ଈଶ୍ୱରଚନ୍ଦ୍ର ବିଦ୍ୟାସାଗର'],
+    distractorsEng: ['Swami Dayananda Saraswati', 'Swami Vivekananda', 'Ishwar Chandra Vidyasagar']
+  },
+  {
+    keywords: ['ବଙ୍ଗଭଙ୍ଗ', 'partition of bengal', 'curzon'],
+    era: 'modern',
+    role: 'year_date',
+    category: 'year',
+    evidenceSource: 'Government of India Home Department Proclamation (1905)',
+    answerOdia: '୧୯୦୫ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1905 CE)',
+    answerEng: '1905 CE',
+    reverseQuestionOdia: 'ଭାଇସରାୟ ଲର୍ଡ଼ କର୍ଜନଙ୍କ ସମୟରେ ବଙ୍ଗଭଙ୍ଗ କେଉଁ ବର୍ଷ ହୋଇଥିଲା?',
+    reverseQuestionEng: 'In which year did the Partition of Bengal take place?',
+    explanationOdia: '୧୯୦୫ ମସିହା ଅକ୍ଟୋବର ୧୬ ତାରିଖରେ ଲର୍ଡ଼ କର୍ଜନ ବଙ୍ଗଭଙ୍ଗ କାର୍ଯ୍ୟକାରୀ କରିଥିଲେ, ଯାହା ବିରୋଧରେ ସ୍ୱଦେଶୀ ଆନ୍ଦୋଳନ ଆରମ୍ଭ ହୋଇଥିଲା।',
+    explanationEng: 'Lord Curzon enacted the Partition of Bengal in 1905, sparking the Swadeshi and Boycott movement.',
+    distractorsOdia: ['୧୯୦୬ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1906 CE)', '୧୯୧୧ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1911 CE)', '୧୯୧୯ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1919 CE)'],
+    distractorsEng: ['1906 CE', '1911 CE', '1919 CE']
+  },
+  {
+    keywords: ['ଦାଣ୍ଡି ଯାତ୍ରା', 'dandi march', 'ଆଇନ ଅମାନ୍ୟ ଆନ୍ଦୋଳନ', 'civil disobedience'],
+    era: 'modern',
+    role: 'year_date',
+    category: 'year',
+    evidenceSource: 'Sabarmati to Dandi Salt Satyagraha Records (March–April 1930)',
+    answerOdia: '୧୯୩୦ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1930 CE)',
+    answerEng: '1930 CE',
+    reverseQuestionOdia: 'ମହାତ୍ମା ଗାନ୍ଧୀଙ୍କ ନେତୃତ୍ୱରେ ଐତିହାସିକ ଦାଣ୍ଡି ଯାତ୍ରା (ଲବଣ ସତ୍ୟାଗ୍ରହ) କେବେ ଆରମ୍ଭ ହୋଇଥିଲା?',
+    reverseQuestionEng: 'In which year did Mahatma Gandhi lead the Dandi March (Salt Satyagraha)?',
+    explanationOdia: 'ମହାତ୍ମା ଗାନ୍ଧୀ ୧୯୩୦ ମସିହା ମାର୍ଚ୍ଚ ୧୨ ତାରିଖରେ ସାବରମତୀ ଆଶ୍ରମରୁ ଦାଣ୍ଡି ଯାତ୍ରା ଆରମ୍ଭ କରି ଏପ୍ରିଲ ୬ରେ ଲବଣ ଆଇନ ଭଙ୍ଗ କରିଥିଲେ।',
+    explanationEng: 'Mahatma Gandhi launched the Dandi March on 12 March 1930 from Sabarmati Ashram to break the British salt law.',
+    distractorsOdia: ['୧୯୨୦ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1920 CE)', '୧୯୨୮ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1928 CE)', '୧୯୪୨ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1942 CE)'],
+    distractorsEng: ['1920 CE', '1928 CE', '1942 CE']
+  },
+  {
+    keywords: ['ଭାରତ ଛାଡ଼ ଆନ୍ଦୋଳନ', 'quit india movement', 'ଭାରତ ଛାଡ଼'],
+    era: 'modern',
+    role: 'year_date',
+    category: 'year',
+    evidenceSource: 'AICC Bombay Session Resolution (8 August 1942)',
+    answerOdia: '୧୯୪୨ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1942 CE)',
+    answerEng: '1942 CE',
+    reverseQuestionOdia: 'ମହାତ୍ମା ଗାନ୍ଧୀଙ୍କ ଦ୍ୱାରା \'କର ବା ମର\' ଡାକରା ସହିତ ଭାରତ ଛାଡ଼ ଆନ୍ଦୋଳନ କେବେ ଆରମ୍ଭ ହୋଇଥିଲା?',
+    reverseQuestionEng: 'In which year was the Quit India Movement launched?',
+    explanationOdia: '୧୯୪୨ ମସିହା ଅଗଷ୍ଟ ୮ ତାରିଖରେ ବମ୍ବେ ଅଧିବେଶନରୁ ଭାରତ ଛାଡ଼ ଆନ୍ଦୋଳନ ଆରମ୍ଭ ହୋଇଥିଲା।',
+    explanationEng: 'The Quit India Movement was launched on 8 August 1942 following the Bombay AICC resolution.',
+    distractorsOdia: ['୧୯୩୦ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1930 CE)', '୧୯୪୦ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1940 CE)', '୧୯୪୬ ଖ୍ରୀଷ୍ଟାବ୍ଦ (1946 CE)'],
+    distractorsEng: ['1930 CE', '1940 CE', '1946 CE']
+  },
+  {
+    keywords: ['ସମ୍ବିଧାନ ପ୍ରଣୟନ କମିଟି', 'drafting committee', 'ଆମ୍ବେଦକର', 'ambedkar'],
+    era: 'modern',
+    role: 'person',
+    category: 'person',
+    evidenceSource: 'Constituent Assembly of India Resolution (29 August 1947)',
+    answerOdia: 'ଡ. ବି.ଆର. ଆମ୍ବେଦକର (Dr. B.R. Ambedkar)',
+    answerEng: 'Dr. B.R. Ambedkar',
+    reverseQuestionOdia: 'ଭାରତୀୟ ସମ୍ବିଧାନର ଚିଠା କମିଟି (Drafting Committee)ର ଅଧ୍ୟକ୍ଷ କିଏ ଥିଲେ?',
+    reverseQuestionEng: 'Who was the Chairman of the Drafting Committee of the Indian Constitution?',
+    explanationOdia: 'ଡ. ଭୀମରାଓ ରାମଜୀ ଆମ୍ବେଦକର ୧୯୪୭ ଅଗଷ୍ଟ ୨୯ରେ ଗଠିତ ସମ୍ବିଧାନ ଚିଠା କମିଟିର ଅଧ୍ୟକ୍ଷ ଥିଲେ।',
+    explanationEng: 'Dr. B.R. Ambedkar served as the Chairman of the Constituent Assembly\'s Drafting Committee formed in 1947.',
+    distractorsOdia: ['ଡ. ରାଜେନ୍ଦ୍ର ପ୍ରସାଦ (Dr. Rajendra Prasad)', 'ଜବାହରଲାଲ ନେହରୁ (Jawaharlal Nehru)', 'ସର୍ଦ୍ଦାର ବଲ୍ଲଭଭାଇ ପଟେଲ'],
+    distractorsEng: ['Dr. Rajendra Prasad', 'Jawaharlal Nehru', 'Sardar Vallabhbhai Patel']
+  },
+  // Odisha History
+  {
+    keywords: ['କୋଣାର୍କ ସୂର୍ଯ୍ୟ ମନ୍ଦିର', 'konark sun temple', 'ନରସିଂହଦେବ', 'narasimhadeva'],
+    era: 'odisha',
+    role: 'ruler',
+    category: 'person',
+    evidenceSource: 'Eastern Ganga Copper Plate Grants (Narasimhadeva I, 13th century CE)',
+    answerOdia: 'ପ୍ରଥମ ଲାଙ୍ଗୁଳା ନରସିଂହଦେବ (Narasimhadeva I)',
+    answerEng: 'Narasimhadeva I',
+    reverseQuestionOdia: 'ବିଶ୍ୱପ୍ରସିଦ୍ଧ କୋଣାର୍କ ସୂର୍ଯ୍ୟ ମନ୍ଦିର କେଉଁ ଗଙ୍ଗ ବଂଶୀୟ ରାଜା ନିର୍ମାଣ କରିଥିଲେ?',
+    reverseQuestionEng: 'Which Eastern Ganga ruler built the Konark Sun Temple?',
+    explanationOdia: 'ପୂର୍ବ ଗଙ୍ଗ ବଂଶର ସମ୍ରାଟ ପ୍ରଥମ ନରସିଂହଦେବ ତ୍ରୟୋଦଶ ଶତାବ୍ଦୀରେ କୋଣାର୍କଠାରେ ବିଶ୍ୱପ୍ରସିଦ୍ଧ ସୂର୍ଯ୍ୟ ମନ୍ଦିର ନିର୍ମାଣ କରିଥିଲେ।',
+    explanationEng: 'Eastern Ganga King Narasimhadeva I constructed the Konark Sun Temple in Odisha in the 13th century CE.',
+    distractorsOdia: ['ଅନନ୍ତବର୍ମନ ଚୋଡ଼ଗଙ୍ଗଦେବ', 'କପିଳେନ୍ଦ୍ରଦେବ (Kapilendradeva)', 'ଯଯାତି କେଶରୀ (Yayati I)'],
+    distractorsEng: ['Anantavarman Chodaganga Deva', 'Kapilendradeva', 'Yayati Keshari']
+  },
+  {
+    keywords: ['ପୁରୀ ଶ୍ରୀଜଗନ୍ନାଥ ମନ୍ଦିର', 'jagannath temple puri', 'ଚୋଡ଼ଗଙ୍ଗଦେବ', 'chodaganga'],
+    era: 'odisha',
+    role: 'ruler',
+    category: 'person',
+    evidenceSource: 'Kornai & Nagari Copper Plate Inscriptions & Madala Panji',
+    answerOdia: 'ଅନନ୍ତବର୍ମନ ଚୋଡ଼ଗଙ୍ଗଦେବ (Anantavarman Chodaganga Deva)',
+    answerEng: 'Anantavarman Chodaganga Deva',
+    reverseQuestionOdia: 'ପୁରୀ ଶ୍ରୀଜଗନ୍ନାଥ ମନ୍ଦିରର ବର୍ତ୍ତମାନର ଭବ୍ୟ ନିର୍ମାଣ କାର୍ଯ୍ୟ କେଉଁ ଗଙ୍ଗ ସମ୍ରାଟ ଆରମ୍ଭ କରିଥିଲେ?',
+    reverseQuestionEng: 'Which ruler initiated the construction of the present Jagannath Temple at Puri?',
+    explanationOdia: 'ପୂର୍ବ ଗଙ୍ଗ ବଂଶର ପ୍ରତିଷ୍ଠାତା ଅନନ୍ତବର୍ମନ ଚୋଡ଼ଗଙ୍ଗଦେବ ଦ୍ୱାଦଶ ଶତାବ୍ଦୀରେ ପୁରୀ ଶ୍ରୀଜଗନ୍ନାଥ ମନ୍ଦିରର ନିର୍ମାଣ କାର୍ଯ୍ୟ ଆରମ୍ଭ କରିଥିଲେ।',
+    explanationEng: 'Anantavarman Chodaganga Deva of the Eastern Ganga dynasty began building the present Jagannath Temple in Puri.',
+    distractorsOdia: ['ପ୍ରଥମ ନରସିଂହଦେବ', 'ଅନଙ୍ଗଭୀମଦେବ ତୃତୀୟ', 'କପିଳେନ୍ଦ୍ରଦେବ'],
+    distractorsEng: ['Narasimhadeva I', 'Anangabhima Deva III', 'Kapilendradeva']
+  },
+  {
+    keywords: ['ପାଇକ ବିଦ୍ରୋହ', 'paika rebellion', 'ବକ୍ସି ଜଗବନ୍ଧୁ', 'buxi jagabandhu'],
+    era: 'odisha',
+    role: 'ruler',
+    category: 'person',
+    evidenceSource: 'Khordha British Revenue & Military Despatches (1817)',
+    answerOdia: 'ବକ୍ସି ଜଗବନ୍ଧୁ ବିଦ୍ୟାଧର (Buxi Jagabandhu)',
+    answerEng: 'Buxi Jagabandhu',
+    reverseQuestionOdia: '୧୮୧୭ ମସିହାର ଐତିହାସିକ ଖୋର୍ଦ୍ଧା \'ପାଇକ ବିଦ୍ରୋହ\'ର ନେତୃତ୍ୱ କିଏ ନେଇଥିଲେ?',
+    reverseQuestionEng: 'Who led the historic Paika Rebellion of Khordha in 1817?',
+    explanationOdia: 'ଖୋର୍ଦ୍ଧା ରାଜାଙ୍କ ସେନାପତି ବକ୍ସି ଜଗବନ୍ଧୁ ବିଦ୍ୟାଧର ଭ୍ରମରବର ରାୟ ୧୮୧୭ ମସିହାରେ ଇଂରେଜ ଶାସନ ବିରୁଦ୍ଧରେ ପାଇକ ବିଦ୍ରୋହର ନେତୃତ୍ୱ ନେଇଥିଲେ।',
+    explanationEng: 'Buxi Jagabandhu Bidyadhar led the 1817 Paika Rebellion in Khordha, Odisha against British colonial policies.',
+    distractorsOdia: ['ବୀର ସୁରେନ୍ଦ୍ର ସାଏ (Veer Surendra Sai)', 'ଜୟୀ ରାଜଗୁରୁ (Jayi Rajaguru)', 'ଚକରା ବିଷୋୟୀ (Chakara Bisoyi)'],
+    distractorsEng: ['Veer Surendra Sai', 'Jayi Rajaguru', 'Chakara Bisoyi']
+  },
+  {
+    keywords: ['ଉତ୍କଳ ସମ୍ମିଳନୀ', 'utkal sammilani', 'ମଧୁସୂଦନ ଦାସ', 'madhusudan das'],
+    era: 'odisha',
+    role: 'ruler',
+    category: 'person',
+    evidenceSource: 'Proceedings of the First Utkal Sammilani, Cuttack (Dec 1903)',
+    answerOdia: 'ଉତ୍କଳ ଗୌରବ ମଧୁସୂଦନ ଦାସ (Madhusudan Das)',
+    answerEng: 'Madhusudan Das',
+    reverseQuestionOdia: '୧୯୦୩ ମସିହାରେ \'ଉତ୍କଳ ସମ୍ମିଳନୀ\' କିଏ ପ୍ରତିଷ୍ଠା କରିଥିଲେ?',
+    reverseQuestionEng: 'Who founded the Utkal Sammilani in 1903 for the unification of Odisha?',
+    explanationOdia: 'ଓଡ଼ିଆ ଭାଷାଭାଷୀ ଅଞ୍ଚଳର ଏକତ୍ରୀକରଣ ପାଇଁ ଉତ୍କଳ ଗୌରବ ମଧୁସୂଦନ ଦାସ ୧୯୦୩ ଡିସେମ୍ବରରେ କଟକରେ ଉତ୍କଳ ସମ୍ମିଳନୀ ପ୍ରତିଷ୍ଠା କରିଥିଲେ।',
+    explanationEng: 'Utkal Gourab Madhusudan Das founded the Utkal Sammilani in 1903 to unite Odia-speaking tracts into a separate province.',
+    distractorsOdia: ['ଉତ୍କଳମଣି ଗୋପବନ୍ଧୁ ଦାସ', 'ଫକୀର ମୋହନ ସେନାପତି', 'ମହାରାଜା କୃଷ୍ଣଚନ୍ଦ୍ର ଗଜପତି'],
+    distractorsEng: ['Gopabandhu Das', 'Fakir Mohan Senapati', 'Maharaja Krushna Chandra Gajapati']
+  },
+  {
+    keywords: ['ସ୍ୱତନ୍ତ୍ର ଓଡ଼ିଶା ପ୍ରଦେଶ', 'separate province of odisha', 'ଓଡ଼ିଶା ଦିବସ', 'utkal divas', '1 april 1936'],
+    era: 'odisha',
+    role: 'year_date',
+    category: 'year',
+    evidenceSource: 'Government of India (Constitution of Orissa) Order, 1936',
+    answerOdia: '୧ ଏପ୍ରିଲ ୧୯୩୬ (1 April 1936)',
+    answerEng: '1 April 1936',
+    reverseQuestionOdia: 'ଭାଷାଭିତ୍ତିକ ସ୍ୱତନ୍ତ୍ର ଓଡ଼ିଶା ପ୍ରଦେଶ କେବେ ଗଠିତ ହୋଇଥିଲା?',
+    reverseQuestionEng: 'When was Odisha formed as a separate linguistic province?',
+    explanationOdia: '୧୯୩୬ ମସିହା ଏପ୍ରିଲ ୧ ତାରିଖରେ ଓଡ଼ିଶା ଭାରତର ପ୍ରଥମ ଭାଷାଭିତ୍ତିକ ସ୍ୱତନ୍ତ୍ର ପ୍ରଦେଶ ଭାବେ ଗଠିତ ହୋଇଥିଲା (ଉତ୍କଳ ଦିବସ)।',
+    explanationEng: 'Odisha was formed as India\'s first linguistic province on 1 April 1936, celebrated annually as Utkal Divas.',
+    distractorsOdia: ['୧୫ ଅଗଷ୍ଟ ୧୯୪୭ (15 August 1947)', '୧ ଜାନୁଆରୀ ୧୯୪୮ (1 January 1948)', '୧ ଏପ୍ରିଲ ୧୯୧୨ (1 April 1912)'],
+    distractorsEng: ['15 August 1947', '1 January 1948', '1 April 1912']
   }
 ];
+
+export const HISTORICAL_KNOWLEDGE_BASE = ANCIENT_HISTORY_KNOWLEDGE;
 
 export type ConceptCategory =
   | 'script'
@@ -1252,6 +1754,8 @@ export type ConceptCategory =
   | 'decipherer'
   | 'author'
   | 'traveller'
+  | 'subject_ruler'
+  | 'reigning_ruler'
   | 'ruler'
   | 'person'
   | 'year_date'
@@ -1261,6 +1765,9 @@ export type ConceptCategory =
   | 'city_capital'
   | 'dynasty'
   | 'language'
+  | 'battle'
+  | 'admin'
+  | 'movement'
   | 'general';
 
 /**
@@ -1300,7 +1807,22 @@ export function classifyQuestionConcept(questionText: string, answerText?: strin
     return 'year_date';
   }
 
-  // 5. Person Sub-Types BEFORE site/inscription checks (e.g., "Who deciphered Hathigumpha?" asks WHO!)
+  // 5. Role-aware Person Sub-Types BEFORE site/inscription/author checks
+  // Reigning ruler during a traveller visit / literary event ("During whose reign did Fa-Hien visit India?")
+  const asksReigningRuler =
+    /(?:during\s+(?:whose|which\s+ruler'?s|the)\s+reign|under\s+(?:whose|which)\s+rule|କେଉଁ\s*(?:ସମ୍ରାଟ|ରାଜା|ଶାସକ)ଙ୍କ\s*(?:ରାଜତ୍ୱ|ସମୟରେ|କାଳରେ))/i.test(
+      qLower
+    ) &&
+    !/(?:which\s+(?:chinese|foreign)\s+(?:buddhist\s+)?(?:traveller|traveler|pilgrim)|କେଉଁ\s*(?:ଚୀନା|ବିଦେଶୀ)\s*(?:ବୌଦ୍ଧ\s+)?ପରିବ୍ରାଜକ)/i.test(qLower);
+  if (asksReigningRuler) return 'reigning_ruler';
+
+  // Subject ruler ("Whose victories/achievements are described in Allahabad Prashasti?") vs Author ("Who composed...")
+  const asksSubjectRuler =
+    /(?:whose\s+(?:victories|conquests|achievements|campaigns|exploits|glory)|about\s+which\s+(?:ruler|king|emperor)|belongs\s+to\s+which\s+(?:ruler|king)|କାହାର\s+(?:ବିଜୟ|କୀର୍ତ୍ତି|ଶାସନ)|କେଉଁ\s*(?:ସମ୍ରାଟ|ରାଜା|ଶାସକ)ଙ୍କ\s*(?:ବିଜୟ|କୀର୍ତ୍ତି|ସମ୍ପର୍କିତ))/i.test(
+      qLower
+    );
+  if (asksSubjectRuler) return 'subject_ruler';
+
   const asksDeciphererOrArchaeologist =
     /(?:ପାଠୋଦ୍ଧାର|ଆବିଷ୍କାର|ଖନନ|decipher|discover|excavat)/i.test(qLower) &&
     /(?:କିଏ|ବ୍ୟକ୍ତି|କାହା|ପ୍ରତ୍ନତତ୍ତ୍ୱବିତ୍|who|person|archaeologist|scholar|__+)/i.test(qLower);
@@ -1321,13 +1843,22 @@ export function classifyQuestionConcept(questionText: string, answerText?: strin
   if (asksTraveller) return 'traveller';
 
   const asksPerson =
-    /(?:କିଏ|ବ୍ୟକ୍ତି|ପ୍ରତିଷ୍ଠାତା|ସମ୍ରାଟ|ରାଜା|ଶାସକ|ମନ୍ତ୍ରୀ|who|founder|ruler|king|emperor|which\s+(?:ruler|king|emperor|person|minister))/i.test(qLower) &&
-    !/(?:କେଉଁ\s*(?:ଶିଳାଲେଖ|ଅଭିଲେଖ|ଗ୍ରନ୍ଥ|ପୁସ୍ତକ|ସ୍ଥାନ|ସହର|ନଗରୀ|ବନ୍ଦର|ବର୍ଷ|ଲିପି|ବଂଶ))/i.test(q);
+    /(?:କିଏ|ବ୍ୟକ୍ତି|ପ୍ରତିଷ୍ଠାତା|ସମ୍ରାଟ|ରାଜା|ଶାସକ|ମନ୍ତ୍ରୀ|ଅଧ୍ୟକ୍ଷ|ନେତୃତ୍ୱ|who|founder|ruler|king|emperor|chairman|leader|which\s+(?:ruler|king|emperor|person|minister))/i.test(qLower) &&
+    !/(?:କେଉଁ\s*(?:ଶିଳାଲେଖ|ଅଭିଲେଖ|ଗ୍ରନ୍ଥ|ପୁସ୍ତକ|ସ୍ଥାନ|ସହର|ନଗରୀ|ବନ୍ଦର|ବର୍ଷ|ଲିପି|ବଂଶ|ଯୁଦ୍ଧ|ଆନ୍ଦୋଳନ|ବ୍ୟବସ୍ଥା|ପ୍ରଥା))/i.test(q);
   if (asksPerson) return 'ruler';
 
-  // 6. City / Capital
+  // 6. City / Capital / Battles / Administration / Movements
   if (/ରାଜଧାନୀ|କେଉଁ\s*ସହର|\bcapital\b|\bwhich\s+city\b/i.test(qLower)) {
     return 'city_capital';
+  }
+  if (/କେଉଁ\s*ଯୁଦ୍ଧ|\bwhich\s+battle\b|\bfought\s+in\b/i.test(qLower)) {
+    return 'battle';
+  }
+  if (/କେଉଁ\s*(?:ପ୍ରଶାସନ|ବ୍ୟବସ୍ଥା|ପ୍ରଥା|ବନ୍ଦୋବସ୍ତ)|\biqta\b|\bmansabdari\b|\bpermanent\s+settlement\b/i.test(qLower) && !/କିଏ|who/i.test(qLower)) {
+    return 'admin';
+  }
+  if (/କେଉଁ\s*(?:ଆନ୍ଦୋଳନ|ବିଦ୍ରୋହ|ସତ୍ୟାଗ୍ରହ)|\bwhich\s+(?:movement|rebellion|satyagraha)\b/i.test(qLower)) {
+    return 'movement';
   }
 
   // 7. Inscription ("କେଉଁ ଶିଳାଲେଖ", "which inscription/edict/pillar")
@@ -1359,16 +1890,51 @@ export function classifyQuestionConcept(questionText: string, answerText?: strin
   return 'general';
 }
 
-function areConceptsCompatible(qConcept: ConceptCategory, entryCat?: HistoryKnowledgeEntry['category']): boolean {
-  if (!entryCat || entryCat === 'general') return qConcept === 'general' || qConcept === 'script';
+function areConceptsCompatible(
+  qConcept: ConceptCategory,
+  entryCat?: HistoryKnowledgeEntry['category'],
+  entryRole?: ConceptCategory
+): boolean {
+  if (entryRole) {
+    if (qConcept === entryRole) return true;
+    const personRoles: ConceptCategory[] = ['subject_ruler', 'reigning_ruler', 'ruler', 'author', 'traveller', 'decipherer', 'person'];
+    // Role-strict locks: NEVER conflate author with subject_ruler or traveller with reigning_ruler!
+    if (
+      (qConcept === 'subject_ruler' && (entryRole === 'author' || entryRole === 'traveller')) ||
+      (qConcept === 'author' && (entryRole === 'subject_ruler' || entryRole === 'reigning_ruler')) ||
+      (qConcept === 'reigning_ruler' && entryRole === 'traveller') ||
+      (qConcept === 'traveller' && (entryRole === 'reigning_ruler' || entryRole === 'subject_ruler')) ||
+      (qConcept === 'language' && entryRole === 'script') ||
+      (qConcept === 'script' && entryRole === 'language')
+    ) {
+      return false;
+    }
+    if (personRoles.includes(qConcept) && personRoles.includes(entryRole)) {
+      if (entryRole === 'author' || entryRole === 'subject_ruler' || entryRole === 'reigning_ruler' || entryRole === 'traveller') {
+        return qConcept === entryRole || qConcept === 'person' || (qConcept === 'ruler' && (entryRole === 'subject_ruler' || entryRole === 'reigning_ruler'));
+      }
+      return true;
+    }
+    if (qConcept !== 'general') return qConcept === entryRole;
+  }
+  if (!entryCat || entryCat === 'general') return qConcept === 'general' || qConcept === 'script' || qConcept === 'language';
   if (qConcept === 'study_branch') return entryCat === 'study';
   if (entryCat === 'study') return false;
   if (qConcept === 'script') return false; // Non-general entries (rulers/places/sources) never answer a script question
+  if (qConcept === 'language') return false;
   if (qConcept === 'year_date') return entryCat === 'year';
   if (entryCat === 'year') return false;
   if (qConcept === 'city_capital') return entryCat === 'city';
   if (qConcept === 'site_place') return entryCat === 'place' || entryCat === 'city';
-  if (qConcept === 'decipherer' || qConcept === 'author' || qConcept === 'traveller' || qConcept === 'ruler' || qConcept === 'person') {
+  if (
+    qConcept === 'decipherer' ||
+    qConcept === 'author' ||
+    qConcept === 'traveller' ||
+    qConcept === 'subject_ruler' ||
+    qConcept === 'reigning_ruler' ||
+    qConcept === 'ruler' ||
+    qConcept === 'person'
+  ) {
     return entryCat === 'person';
   }
   if (qConcept === 'inscription' || qConcept === 'book_source') {
@@ -1412,7 +1978,7 @@ function findVerifiedKnowledgeMatch(
 
   for (const entry of ANCIENT_HISTORY_KNOWLEDGE) {
     // 1. Strict concept compatibility lock (study entry NEVER hijacks a decipherer/person/script question!)
-    if (!areConceptsCompatible(qConcept, entry.category)) continue;
+    if (!areConceptsCompatible(qConcept, entry.category, entry.role)) continue;
 
     // 2. If teacher already supplied an answer, ONLY accept an entry whose answer ACTUALLY matches theirs!
     if (userHasAnswer && !answerMatchesEntry(ansText, entry)) continue;
@@ -1428,12 +1994,43 @@ function findVerifiedKnowledgeMatch(
     }
 
     if (hitCount > 0 && bestKwLen >= 3) {
-      candidates.push({ entry, score: bestKwLen + hitCount * 4 });
+      const roleBonus = entry.role && entry.role === qConcept ? 20 : 0;
+      candidates.push({ entry, score: bestKwLen + hitCount * 4 + roleBonus });
     }
   }
 
   candidates.sort((a, b) => b.score - a.score);
   return candidates[0]?.entry;
+}
+
+function findStrongQuestionKnowledgeMatch(
+  questionText: string,
+  qConcept: ConceptCategory
+): { entry: HistoryKnowledgeEntry; score: number } | undefined {
+  const qNorm = normalizeOdiaPhonetic(questionText);
+  if (!qNorm || qConcept === 'general') return undefined;
+  const candidates: { entry: HistoryKnowledgeEntry; score: number }[] = [];
+
+  for (const entry of ANCIENT_HISTORY_KNOWLEDGE) {
+    if (!areConceptsCompatible(qConcept, entry.category, entry.role)) continue;
+    let hitCount = 0;
+    let bestKwLen = 0;
+    for (const kw of entry.keywords) {
+      const kwNorm = normalizeOdiaPhonetic(kw);
+      if (qNorm.includes(kwNorm)) {
+        hitCount++;
+        if (kwNorm.length > bestKwLen) bestKwLen = kwNorm.length;
+      }
+    }
+    if (hitCount > 0 && bestKwLen >= 5) {
+      const roleBonus = entry.role && entry.role === qConcept ? 25 : 0;
+      candidates.push({ entry, score: bestKwLen + hitCount * 5 + roleBonus });
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const top = candidates[0];
+  return top && top.score >= 12 ? top : undefined;
 }
 
 interface FactualSentenceAnalysis {
@@ -1744,6 +2341,8 @@ function getCategoryDistractors(
         ? ['Megasthenes', 'Fa-Hien', 'Hiuen Tsang', 'I-Tsing', 'Al-Biruni']
         : ['ମେଗାସ୍ଥିନିସ (Megasthenes)', 'ଫାହିୟାନ (Fa-Hien)', 'ହ୍ୟୁଏନସାଂ (Hiuen Tsang)', 'ଅଲବେରୁନୀ (Al-Biruni)'];
 
+    case 'subject_ruler':
+    case 'reigning_ruler':
     case 'ruler':
     case 'person':
       if (usePlainOdia) {
@@ -1752,6 +2351,21 @@ function getCategoryDistractors(
       return isEng
         ? ['Chandragupta Maurya', 'Bindusara', 'Ashoka', 'Samudragupta', 'King Kharavela', 'Harshavardhana']
         : ['ଚନ୍ଦ୍ରଗୁପ୍ତ ମୌର୍ଯ୍ୟ (Chandragupta Maurya)', 'ବିନ୍ଦୁସାର (Bindusara)', 'ଅଶୋକ (Ashoka)', 'ସମୁଦ୍ରଗୁପ୍ତ (Samudragupta)', 'ଖାରବେଳ (Kharavela)'];
+
+    case 'battle':
+      return isEng
+        ? ['Battle of Plassey', 'Battle of Buxar', 'First Battle of Panipat', 'First Battle of Tarain', 'Kalinga War']
+        : ['ପଲାଶୀ ଯୁଦ୍ଧ', 'ବକ୍ସର ଯୁଦ୍ଧ', 'ପାନିପଥର ପ୍ରଥମ ଯୁଦ୍ଧ', 'ତରାଇନର ପ୍ରଥମ ଯୁଦ୍ଧ', 'କଳିଙ୍ଗ ଯୁଦ୍ଧ'];
+
+    case 'admin':
+      return isEng
+        ? ['Iqta System', 'Mansabdari System', 'Permanent Settlement', 'Ryotwari System', 'Mahalwari System']
+        : ['ଇକତା ବ୍ୟବସ୍ଥା', 'ମନସବଦାରୀ ପ୍ରଥା', 'ଚିରସ୍ଥାୟୀ ବନ୍ଦୋବସ୍ତ', 'ରୟତୱାରୀ ବ୍ୟବସ୍ଥା'];
+
+    case 'movement':
+      return isEng
+        ? ['Non-Cooperation Movement', 'Civil Disobedience Movement', 'Quit India Movement', 'Swadeshi Movement', 'Paika Rebellion']
+        : ['ଅସହଯୋଗ ଆନ୍ଦୋଳନ', 'ଆଇନ ଅମାନ୍ୟ ଆନ୍ଦୋଳନ', 'ଭାରତ ଛାଡ଼ ଆନ୍ଦୋଳନ', 'ସ୍ୱଦେଶୀ ଆନ୍ଦୋଳନ', 'ପାଇକ ବିଦ୍ରୋହ'];
 
     case 'year_date': {
       const yearMatch = correctAns.match(/\d{3,4}/);
@@ -2247,20 +2861,29 @@ export function convertQuestionFormat(q: Question, opts: ConvertFormatOptions): 
       ? opts.filter((o) => o !== ansText).map((o) => `"${o}" is not the correct answer for "${mcqQuestion}".`)
       : undefined;
 
-    return {
-      ...q,
-      question: mcqQuestion,
-      pattern: 'mcq',
-      marks: resolvedMarks,
-      options: opts,
-      correctAnswer: ansText,
-      factualAnswer: preservedFactualAnswer || undefined,
-      explanationCorrect: expText,
-      explanationIncorrect: incorrectExp,
-      needsReview,
-      reviewReason: needsReview ? reviewReason : undefined,
-      sourceText: sourceBase
-    };
+    return attachStage2Verification(
+      {
+        ...q,
+        question: mcqQuestion,
+        pattern: 'mcq',
+        marks: resolvedMarks,
+        options: opts,
+        correctAnswer: ansText,
+        factualAnswer: preservedFactualAnswer || undefined,
+        explanationCorrect: expText,
+        explanationIncorrect: incorrectExp,
+        needsReview,
+        reviewReason: needsReview ? reviewReason : undefined,
+        sourceText: sourceBase
+      },
+      {
+        matched,
+        userHasAnswer,
+        resolvedFromSourceOrKnowledge,
+        hasSentenceOrBlankSource: Boolean(sentenceAnalysis || blankExtractedFromSource),
+        isEng
+      }
+    );
   }
 
   if (finalPattern === 'blanks') {
@@ -2284,7 +2907,7 @@ export function convertQuestionFormat(q: Question, opts: ConvertFormatOptions): 
           : 'ଶୂନ୍ୟସ୍ଥାନ ପ୍ରଶ୍ନର ସଠିକ୍ ଉତ୍ତର ମିଳିଲା ନାହିଁ — ଶିକ୍ଷକ ସମୀକ୍ଷା ଆବଶ୍ୟକ।');
     }
 
-    return {
+    let blankBuilt: Question = {
       ...q,
       question: blankQuestion,
       pattern: 'blanks',
@@ -2298,6 +2921,13 @@ export function convertQuestionFormat(q: Question, opts: ConvertFormatOptions): 
       reviewReason: finalBlankReview ? finalBlankReason : undefined,
       sourceText: sourceBase
     };
+    return attachStage2Verification(blankBuilt, {
+      matched,
+      userHasAnswer,
+      resolvedFromSourceOrKnowledge,
+      hasSentenceOrBlankSource: Boolean(sentenceAnalysis || blankExtractedFromSource),
+      isEng
+    });
   }
 
   if (finalPattern === 'true_false') {
@@ -2326,64 +2956,179 @@ export function convertQuestionFormat(q: Question, opts: ConvertFormatOptions): 
       }
     }
 
-    return {
-      ...q,
-      question: statement,
-      pattern: 'true_false',
-      marks: resolvedMarks,
-      options: tfOpts,
-      correctAnswer: tfAnswer,
-      factualAnswer: preservedFactualAnswer || undefined,
-      explanationCorrect: expText,
-      explanationIncorrect: undefined,
-      needsReview,
-      reviewReason: needsReview ? reviewReason : undefined,
-      sourceText: sourceBase
-    };
+    return attachStage2Verification(
+      {
+        ...q,
+        question: statement,
+        pattern: 'true_false',
+        marks: resolvedMarks,
+        options: tfOpts,
+        correctAnswer: tfAnswer,
+        factualAnswer: preservedFactualAnswer || undefined,
+        explanationCorrect: expText,
+        explanationIncorrect: undefined,
+        needsReview,
+        reviewReason: needsReview ? reviewReason : undefined,
+        sourceText: sourceBase
+      },
+      {
+        matched,
+        userHasAnswer,
+        resolvedFromSourceOrKnowledge,
+        hasSentenceOrBlankSource: Boolean(sentenceAnalysis || blankExtractedFromSource),
+        isEng
+      }
+    );
   }
 
   if (finalPattern === 'short' || finalPattern === 'long') {
     const stemBase = sentenceAnalysis ? sentenceAnalysis.interrogativeQuestion : workingQuestion;
     const built = buildQuestionForMarks(stemBase, ansText, expText, finalPattern, resolvedMarks, isEng);
 
-    return {
+    return attachStage2Verification(
+      {
+        ...q,
+        question: built.questionText,
+        pattern: finalPattern,
+        marks: resolvedMarks,
+        options: undefined,
+        correctAnswer: built.answerOut,
+        factualAnswer: preservedFactualAnswer || undefined,
+        modelAnswer: built.modelAnswer,
+        markingRubric: built.markingRubric,
+        keywords: built.keywords,
+        explanationCorrect: expText,
+        explanationIncorrect: undefined,
+        needsReview,
+        reviewReason: needsReview ? reviewReason : undefined,
+        sourceText: sourceBase
+      },
+      {
+        matched,
+        userHasAnswer,
+        resolvedFromSourceOrKnowledge,
+        hasSentenceOrBlankSource: Boolean(sentenceAnalysis || blankExtractedFromSource),
+        isEng
+      }
+    );
+  }
+
+  // one_word
+  const oneWordQ = sentenceAnalysis ? sentenceAnalysis.interrogativeQuestion : workingQuestion;
+  return attachStage2Verification(
+    {
       ...q,
-      question: built.questionText,
-      pattern: finalPattern,
+      question: /_{2,}|\.{3,}/.test(oneWordQ) ? oneWordQ : oneWordQ,
+      pattern: 'one_word',
       marks: resolvedMarks,
       options: undefined,
-      correctAnswer: built.answerOut,
+      correctAnswer: ansText,
       factualAnswer: preservedFactualAnswer || undefined,
-      modelAnswer: built.modelAnswer,
-      markingRubric: built.markingRubric,
-      keywords: built.keywords,
       explanationCorrect: expText,
       explanationIncorrect: undefined,
       needsReview,
       reviewReason: needsReview ? reviewReason : undefined,
       sourceText: sourceBase
+    },
+    {
+      matched,
+      userHasAnswer,
+      resolvedFromSourceOrKnowledge,
+      hasSentenceOrBlankSource: Boolean(sentenceAnalysis || blankExtractedFromSource),
+      isEng
+    }
+  );
+}
+
+interface Stage2Context {
+  matched?: HistoryKnowledgeEntry;
+  userHasAnswer: boolean;
+  resolvedFromSourceOrKnowledge: boolean;
+  hasSentenceOrBlankSource: boolean;
+  isEng: boolean;
+}
+
+function attachStage2Verification(q: Question, ctx: Stage2Context): Question {
+  const { matched, userHasAnswer, resolvedFromSourceOrKnowledge, hasSentenceOrBlankSource, isEng } = ctx;
+  const ans = (q.correctAnswer || '').trim();
+  const originalAnswer = q.originalAnswer ?? (userHasAnswer ? ans : undefined);
+  const generatedAnswer = !userHasAnswer && ans ? ans : q.generatedAnswer;
+  const isBool =
+    q.pattern === 'true_false' ||
+    /^(?:true|false|ସତ୍ୟ|ମିଥ୍ୟା|ସତ୍ୟ \(true\)|ମିଥ୍ୟା \(false\))$/i.test(ans);
+
+  // Case C independent historical accuracy & role-consistency check (NEVER silently overwrites teacher's originalAnswer!)
+  if (userHasAnswer && !isBool && !matched && !q.hasManualEdit) {
+    const qConcept = classifyQuestionConcept(q.question, '');
+    const conflict = findStrongQuestionKnowledgeMatch(q.question, qConcept);
+    if (conflict && !answerMatchesEntry(ans, conflict.entry)) {
+      const suggested = isEng ? conflict.entry.answerEng : conflict.entry.answerOdia;
+      const reason = isEng
+        ? `Supplied answer "${ans}" conflicts with verified historical record for ${conflict.entry.role || qConcept} ("${suggested}"). Review or accept suggestion.`
+        : `ପ୍ରଦତ୍ତ ଉତ୍ତର "${ans}" ପ୍ରାମାଣିକ ଐତିହାସିକ ତଥ୍ୟ ("${suggested}") ସହିତ ମେଳ ଖାଉନାହିଁ — ଦୟାକରି ଯାଞ୍ଚ କରନ୍ତୁ।`;
+      return {
+        ...q,
+        originalAnswer,
+        generatedAnswer,
+        suggestedAnswer: suggested,
+        correctionReason: reason,
+        evidenceSource: conflict.entry.evidenceSource,
+        disputedNote: conflict.entry.disputedNote,
+        verificationStatus: 'NEEDS_REVIEW',
+        needsReview: true,
+        reviewReason: reason
+      };
+    }
+  }
+
+  // Verified by established historical knowledge base with evidence source
+  if (
+    ans &&
+    !q.needsReview &&
+    matched &&
+    (isBool || answerMatchesEntry(ans, matched) || resolvedFromSourceOrKnowledge)
+  ) {
+    return {
+      ...q,
+      originalAnswer,
+      generatedAnswer,
+      verifiedAnswer: ans,
+      suggestedAnswer: undefined,
+      correctionReason: undefined,
+      evidenceSource: matched.evidenceSource || q.evidenceSource || 'Indian & Odisha Curriculum History Knowledge Base',
+      disputedNote: matched.disputedNote || q.disputedNote,
+      verificationStatus: 'VERIFIED'
     };
   }
 
-  // one_word
-  const oneWordQ = sentenceAnalysis ? sentenceAnalysis.interrogativeQuestion : workingQuestion;
+  // Supported directly from teacher-supplied input / factual sentence / Q&A without contradiction
+  if (
+    ans &&
+    !isPlaceholderOrMissingAnswer(ans) &&
+    !q.needsReview &&
+    (userHasAnswer || hasSentenceOrBlankSource || resolvedFromSourceOrKnowledge || q.hasManualEdit)
+  ) {
+    return {
+      ...q,
+      originalAnswer,
+      generatedAnswer,
+      suggestedAnswer: undefined,
+      correctionReason: undefined,
+      verificationStatus: 'SOURCE_SUPPORTED'
+    };
+  }
+
   return {
     ...q,
-    question: /_{2,}|\.{3,}/.test(oneWordQ) ? oneWordQ : oneWordQ,
-    pattern: 'one_word',
-    marks: resolvedMarks,
-    options: undefined,
-    correctAnswer: ansText,
-    factualAnswer: preservedFactualAnswer || undefined,
-    explanationCorrect: expText,
-    explanationIncorrect: undefined,
-    needsReview,
-    reviewReason: needsReview ? reviewReason : undefined,
-    sourceText: sourceBase
+    originalAnswer,
+    generatedAnswer,
+    verificationStatus: 'NEEDS_REVIEW',
+    needsReview: true
   };
 }
 
-export function autoSolveAndCompleteHistoryQuestions(
+/** Stage 1: Parse/convert raw questions & generate answers/options/explanations per item */
+export function stage1GenerateQuestions(
   questions: Question[],
   targetPattern: 'auto' | QuestionPattern = 'auto',
   targetLanguage: 'bilingual' | 'odia' | 'english' = 'bilingual',
@@ -2397,6 +3142,58 @@ export function autoSolveAndCompleteHistoryQuestions(
       allQuestions: questions
     })
   );
+}
+
+/** Stage 2: Independent validation of Q-A consistency, roles, options, and verification badges */
+export function stage2VerifyQuestions(
+  questions: Question[],
+  targetLanguage: 'bilingual' | 'odia' | 'english' = 'bilingual'
+): Question[] {
+  const isEng = targetLanguage === 'english';
+  return questions.map((q, idx) => {
+    const val = validateQuestionItem(q, idx, questions, []);
+    let status: VerificationStatus = q.verificationStatus || 'SOURCE_SUPPORTED';
+    let needsReview = Boolean(q.needsReview) || !val.isValid;
+    let reviewReason = q.reviewReason || (!val.isValid ? val.errors[0] : '');
+
+    if (q.suggestedAnswer && !q.hasManualEdit) {
+      status = 'NEEDS_REVIEW';
+      needsReview = true;
+    } else if (needsReview || !val.isValid || isPlaceholderOrMissingAnswer(q.correctAnswer)) {
+      status = 'NEEDS_REVIEW';
+      needsReview = true;
+      if (!reviewReason && val.errors.length > 0) reviewReason = val.errors[0];
+    } else if (!q.hasManualEdit && (q.verifiedAnswer || q.evidenceSource)) {
+      status = 'VERIFIED';
+    } else {
+      status = 'SOURCE_SUPPORTED';
+    }
+
+    if (q.pattern === 'mcq' && Array.isArray(q.options) && q.options.length === 4 && q.correctAnswer) {
+      const hasMatch = q.options.some((o) => o.trim().toLowerCase() === q.correctAnswer.trim().toLowerCase());
+      if (!hasMatch && !isEng) {
+        status = 'NEEDS_REVIEW';
+        needsReview = true;
+      }
+    }
+
+    return {
+      ...q,
+      verificationStatus: status,
+      needsReview,
+      reviewReason: needsReview ? reviewReason || undefined : undefined
+    };
+  });
+}
+
+export function autoSolveAndCompleteHistoryQuestions(
+  questions: Question[],
+  targetPattern: 'auto' | QuestionPattern = 'auto',
+  targetLanguage: 'bilingual' | 'odia' | 'english' = 'bilingual',
+  targetMarks?: number
+): Question[] {
+  const stage1 = stage1GenerateQuestions(questions, targetPattern, targetLanguage, targetMarks);
+  return stage2VerifyQuestions(stage1, targetLanguage);
 }
 
 export function buildUniversalAiPrompt(options: {
@@ -2442,7 +3239,12 @@ STRICT RULES:
    - "blanks": Put "________" in "question" representing the exact "correctAnswer".
    - "true_false": Provide a clear declarative statement in "question", options ["True","False"] or ["ସତ୍ୟ (True)","ମିଥ୍ୟା (False)"], and exact "correctAnswer". Never mark a false statement as True.
    - "short" / "long": Provide well-structured "modelAnswer" matching ${targetMarks} marks and concise "correctAnswer".
-6. CRITICAL HONESTY & MANDATORY ANSWER RULE: EVERY generated question MUST include a non-empty, verified "correctAnswer" supported by the input or established curriculum facts. For Fill in the Blanks, put the exact missing word/phrase in "correctAnswer" (NEVER leave "correctAnswer" empty). NEVER insert placeholder answers like "ଐତିହାସିକ ଉତ୍ତର" or "Historical Answer", and NEVER invent unsupported historical facts. If an answer truly cannot be determined from the supplied text or established facts, set "needsReview": true, explain why in "reviewReason", and leave "correctAnswer" empty.
+6. CRITICAL HONESTY, ROLE ACCURACY & CASE C CONFLICT RULE:
+   - Never confuse inscription composers vs subject rulers (Allahabad Prashasti composer = Harisena, victories described = Samudragupta), scripts vs languages (Brahmi script vs Prakrit language), or foreign travellers vs reigning rulers (Fa-Hien visited during Chandragupta II's reign).
+   - EVERY generated question MUST include a non-empty, verified "correctAnswer" supported by the input or established curriculum facts. For Fill in the Blanks, put the exact missing word/phrase in "correctAnswer" (NEVER leave "correctAnswer" empty).
+   - NEVER insert placeholder answers like "ଐତିହାସିକ ଉତ୍ତର" or "Historical Answer", and NEVER invent unsupported historical facts.
+   - If teacher input supplied an incorrect/conflicting answer, keep the teacher's supplied answer in "correctAnswer" & "originalAnswer", put the factually accurate answer in "suggestedAnswer", explain why in "correctionReason", and set "verificationStatus": "NEEDS_REVIEW", "needsReview": true.
+   - Set "verificationStatus" to "VERIFIED" (supported by historical record in "evidenceSource"), "SOURCE_SUPPORTED" (validly derived from teacher input only), or "NEEDS_REVIEW" (missing, ambiguous, disputed, or conflicting).
 7. Output ONLY a valid JSON array (no markdown fences) containing ALL required fields for EVERY item:
 [
   {
@@ -2451,6 +3253,11 @@ STRICT RULES:
     "marks": ${targetMarks},
     "options": ["opt1", "opt2", "opt3", "opt4"],
     "correctAnswer": "string",
+    "originalAnswer": "string",
+    "suggestedAnswer": "string",
+    "correctionReason": "string",
+    "evidenceSource": "string",
+    "verificationStatus": "VERIFIED|SOURCE_SUPPORTED|NEEDS_REVIEW",
     "explanation": "string",
     "modelAnswer": "string",
     "needsReview": false,
@@ -2525,15 +3332,30 @@ export function parseAiStructuredResponse(
             }
 
             const missingAns = !ans;
+            const rawStatus = String(item.verificationStatus || '').trim().toUpperCase();
+            const parsedStatus: VerificationStatus =
+              rawStatus === 'VERIFIED' || rawStatus === 'SOURCE_SUPPORTED' || rawStatus === 'NEEDS_REVIEW'
+                ? (rawStatus as VerificationStatus)
+                : missingAns || Boolean(item.suggestedAnswer) || Boolean(item.needsReview)
+                ? 'NEEDS_REVIEW'
+                : item.evidenceSource
+                ? 'VERIFIED'
+                : 'SOURCE_SUPPORTED';
             return {
               question: qText,
               pattern: validPattern,
               marks: Number(item.marks) || meta.targetMarks || 1,
               options: opts,
               correctAnswer: ans,
+              originalAnswer: item.originalAnswer ? String(item.originalAnswer).trim() : ans || undefined,
+              suggestedAnswer: item.suggestedAnswer ? String(item.suggestedAnswer).trim() : undefined,
+              correctionReason: item.correctionReason ? String(item.correctionReason).trim() : undefined,
+              evidenceSource: item.evidenceSource ? String(item.evidenceSource).trim() : undefined,
+              disputedNote: item.disputedNote ? String(item.disputedNote).trim() : undefined,
+              verificationStatus: parsedStatus,
               explanationCorrect: String(item.explanationCorrect || item.explanation || '').trim(),
               modelAnswer: modelAnsStr,
-              needsReview: Boolean(item.needsReview) || missingAns,
+              needsReview: Boolean(item.needsReview) || missingAns || parsedStatus === 'NEEDS_REVIEW',
               reviewReason: item.reviewReason
                 ? String(item.reviewReason).trim()
                 : missingAns
@@ -2629,7 +3451,7 @@ export function validateQuestionItem(
       errors.push(`Answer "${ans}" does not belong to Scripts category for script question.`);
     }
   }
-  if (ans && (qConcept === 'decipherer' || qConcept === 'author' || qConcept === 'traveller' || qConcept === 'ruler')) {
+  if (ans && (qConcept === 'decipherer' || qConcept === 'author' || qConcept === 'traveller' || qConcept === 'ruler' || qConcept === 'subject_ruler' || qConcept === 'reigning_ruler')) {
     const ansLow = ans.toLowerCase();
     if (KNOWN_STUDY_TOKENS.some((s) => ansLow.includes(s)) || KNOWN_SCRIPT_TOKENS.some((s) => ansLow.includes(s))) {
       errors.push(`Answer "${ans}" is a discipline/script, not a person required by the question.`);
@@ -2661,7 +3483,7 @@ export function validateQuestionItem(
         errors.push('MCQ options contain unrelated ruler names instead of scripts.');
       }
     }
-    if ((qConcept === 'decipherer' || qConcept === 'author' || qConcept === 'traveller' || qConcept === 'ruler') && opts.length > 0) {
+    if ((qConcept === 'decipherer' || qConcept === 'author' || qConcept === 'traveller' || qConcept === 'ruler' || qConcept === 'subject_ruler' || qConcept === 'reigning_ruler') && opts.length > 0) {
       const hasStudyOption = opts.some((o) => KNOWN_STUDY_TOKENS.some((s) => o.toLowerCase().includes(s)));
       if (hasStudyOption) {
         errors.push('MCQ options contain unrelated discipline/study terms instead of historical figures.');
